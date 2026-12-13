@@ -77,7 +77,7 @@ function renderMessage(message) {
     entry = {wrapper, body, files, meta, content: '', extra: {}}; state.nodes.set(message.id, entry);
   }
   entry.content = message.content ?? entry.content; entry.extra = message.extra || entry.extra;
-  entry.wrapper.hidden = !!((entry.extra.tool_calls?.length || entry.extra.recovery) && !entry.content.trim());
+  entry.wrapper.hidden = !!(entry.extra.recovery || (entry.extra.tool_calls?.length && !entry.content.trim()));
   if (entry.content.length > 24000) {
     markdown(entry.body, entry.content.slice(0, 12000) + '\n\n… Большой ответ: полная версия доступна в файлах и результатах. …\n\n' + entry.content.slice(-4000));
   } else markdown(entry.body, entry.content);
@@ -129,7 +129,7 @@ async function selectChat(id) {
     await refreshQueue();
     const latest = chat.runs[0];
     if (active) { state.run = active.id; state.runStarted = active.created * 1000; busy(true); status('Восстанавливаю выполняющуюся задачу…'); }
-    else { busy(false); if (latest && ['error', 'interrupted'].includes(latest.status)) showError(parseRunError(latest), latest.id); }
+    else { busy(false); if (latest && ['error', 'interrupted', 'cancelled'].includes(latest.status)) showError(parseRunError(latest), latest.id); }
     // Display past tool results without replaying assistant deltas.
     for (const message of chat.messages.filter(m => m.role === 'tool').slice(-20)) {
       let result; try { result = JSON.parse(message.content); } catch { result = message.content; }
@@ -138,7 +138,7 @@ async function selectChat(id) {
     await refreshChats(); scrollBottom(true); $('sidebar').classList.remove('open');
   } catch (e) { toast(e.message); }
 }
-function parseRunError(run) { try { return JSON.parse(run.error); } catch { return {message: run.error || 'Запрос прерван.'}; } }
+function parseRunError(run) { if (run.status === 'cancelled') return {code: 'cancelled', message: 'Задача остановлена. Готовые файлы и результаты сохранены; можно продолжить с учётом выполненного.'}; try { return JSON.parse(run.error); } catch { return {message: run.error || 'Запрос прерван.'}; } }
 function renderFiles() {
   $('file-count').textContent = state.files.length; $('file-list').replaceChildren();
   if (!state.files.length) $('file-list').append(node('p', 'Прикрепите файлы кнопкой ＋ рядом с сообщением.', 'empty-activity'));
@@ -230,7 +230,8 @@ function renderDownloads(items, append = false) {
   if (!append) $('downloads').replaceChildren();
   for (const item of items) {
     if (!item.url?.startsWith('/api/artifacts/')) continue;
-    if ([...$('downloads').querySelectorAll('a')].some(a => a.getAttribute('href') === item.url)) continue;
+    const existing = [...$('downloads').querySelectorAll('a')].find(a => a.getAttribute('href') === item.url);
+    if (existing) { existing.textContent = `↓ ${item.name || 'Скачать результат'}`; continue; }
     const link = node('a', `↓ ${item.name || 'Скачать результат'}`, 'file-link'); link.href = item.url; link.target = '_blank'; $('downloads').append(link);
   }
   $('downloads-panel').hidden = !$('downloads').children.length;
@@ -281,7 +282,7 @@ function showError(error, runId) {
   const box = $('run-error'); box.replaceChildren(node('strong', legacyLimit ? 'Предыдущий запуск остановился по старому ограничению шагов. Теперь оно снято — задачу можно продолжить.' : (error?.message || 'Неизвестная ошибка'))); box.hidden = false;
   if (error?.detail) { const detail = node('details'); detail.append(node('summary', 'Технические подробности'), node('pre', error.detail, 'error-detail')); box.append(detail); }
   if (runId) {
-    const retry = node('button', legacyLimit ? 'Продолжить задачу' : 'Повторить запрос', 'secondary'); retry.onclick = async () => { try { const run = await post(`/api/runs/${runId}/retry`, {model: $('model').value, profile: $('profile').value, effort: $('effort').value, context: Number($('context').value), max_output: Number($('max-output').value), max_steps: Number($('max-steps').value)}); state.run = run.id; state.runStarted = Date.now(); state.seq = 0; box.hidden = true; busy(true); status('Повторяю запрос…'); } catch (e) { toast(e.message); } }; box.append(retry);
+    const retry = node('button', legacyLimit || error?.code === 'cancelled' ? 'Продолжить задачу' : 'Повторить запрос', 'secondary'); retry.onclick = async () => { try { const run = await post(`/api/runs/${runId}/retry`, {model: $('model').value, profile: $('profile').value, effort: $('effort').value, context: Number($('context').value), max_output: Number($('max-output').value), max_steps: Number($('max-steps').value)}); state.run = run.id; state.runStarted = Date.now(); state.seq = 0; box.hidden = true; busy(true); status('Повторяю запрос…'); } catch (e) { toast(e.message); } }; box.append(retry);
   }
   const log = node('button', 'Диагностика', 'quiet'); log.onclick = showDiagnostics; box.append(log);
 }
@@ -317,7 +318,7 @@ async function pollRun() {
     }
     if (!['queued', 'running', 'steering'].includes(response.run.status) && response.events.length < 1000) {
       state.run = null; busy(false);
-      if (['error', 'interrupted'].includes(response.run.status)) showError(parseRunError(response.run), runId);
+      if (['error', 'interrupted', 'cancelled'].includes(response.run.status)) showError(parseRunError(response.run), runId);
       const chat = await api(`/api/chats/${chatId}?view=1`);
       if (state.chat === chatId) { chat.messages.slice(-150).forEach(renderMessage); renderDownloads(chat.downloads || []); $('chat-title').textContent = chat.title; }
       await refreshChats(); await refreshQueue(); scrollBottom();

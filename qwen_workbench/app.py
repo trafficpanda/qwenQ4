@@ -221,6 +221,10 @@ async def chat_detail(identifier: str, view: bool = False):
                     downloads[url] = {'url': url, 'name': result.get('saved') or result.get('exported') or 'Результат инструмента'}
             except (ValueError, TypeError):
                 pass
+    for event in store.rows("SELECT e.data FROM events e JOIN runs r ON r.id=e.run_id WHERE r.chat_id=? AND e.type='artifact' ORDER BY e.seq", (identifier,)):
+        item = json.loads(event['data'])
+        if item.get('url', '').startswith('/api/artifacts/'):
+            downloads[item['url']] = item
     for run in store.rows('SELECT id FROM runs WHERE chat_id=? ORDER BY created', (identifier,)):
         path = DATA / 'artifacts' / f'{run["id"]}-answer.md'
         if path.exists():

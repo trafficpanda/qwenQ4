@@ -20,9 +20,9 @@ from storage import DATA, ROOT
 
 PROFILES = {
     'assistant': {'name': 'Чат', 'description': 'Общение, рассуждения и чтение вложений', 'tools': ['files', 'memory_search']},
-    'developer': {'name': 'Агент', 'description': 'Файлы, команды, HTTP, браузер, компьютер, SSH и память; инструменты подключаются по задаче', 'tools': ['project_memory', 'files', 'shell', 'http_request', 'browser', 'ssh', 'computer', 'memory_search']},
+    'developer': {'name': 'Агент', 'description': 'Файлы, команды, HTTP, браузер, компьютер, SSH и память; инструменты подключаются по задаче', 'tools': ['write_document', 'project_memory', 'files', 'shell', 'http_request', 'browser', 'ssh', 'computer', 'memory_search']},
     'researcher': {'name': 'Исследователь', 'description': 'Сайты, HTTP, браузер и файлы, без терминала', 'tools': ['project_memory', 'files', 'http_request', 'browser', 'memory_search']},
-    'operator': {'name': 'Оператор', 'description': 'Терминал, компьютер, браузер и настроенные SSH-серверы', 'tools': ['project_memory', 'files', 'shell', 'http_request', 'browser', 'ssh', 'computer', 'memory_search']},
+    'operator': {'name': 'Оператор', 'description': 'Терминал, компьютер, браузер и настроенные SSH-серверы', 'tools': ['write_document', 'project_memory', 'files', 'shell', 'http_request', 'browser', 'ssh', 'computer', 'memory_search']},
 }
 
 
@@ -32,8 +32,12 @@ def tool_schema(name, description, properties, required):
 
 
 SCHEMAS = {
-    'enable_tools': tool_schema('enable_tools', 'Load tools needed for the task. This only enables capabilities; it does not execute actions. files=project files/attachments, shell=terminal, http_request=HTTP, browser=Chrome, ssh=configured servers, computer=macOS AppleScript/screenshot, project_memory=read-only GitHub vault, memory_search=this chat history.', {
-        'names': {'type': 'array', 'items': {'type': 'string', 'enum': ['files', 'shell', 'http_request', 'browser', 'ssh', 'computer', 'project_memory', 'memory_search']}}}, ['names']),
+    'write_document': tool_schema('write_document', 'Create a long report/list/plan/code file. Provide ONLY a path and short instructions; the application generates and streams the body directly to a downloadable file. Never put the full document in arguments. Prefer this over files.write or shell heredocs for long content.', {
+        'path': {'type': 'string', 'maxLength': 500},
+        'instructions': {'type': 'string', 'maxLength': 1000},
+        'append': {'type': 'boolean'}}, ['path', 'instructions']),
+    'enable_tools': tool_schema('enable_tools', 'Load tools needed for the task. This only enables capabilities; it does not execute actions. write_document=stream long files without JSON bodies, files=small edits/read/export, shell=terminal, http_request=HTTP, browser=Chrome, ssh=configured servers, computer=macOS AppleScript/screenshot, project_memory=read-only GitHub vault, memory_search=this chat history.', {
+        'names': {'type': 'array', 'items': {'type': 'string', 'enum': ['write_document', 'files', 'shell', 'http_request', 'browser', 'ssh', 'computer', 'project_memory', 'memory_search']}}}, ['names']),
     'project_memory': tool_schema('project_memory', 'READ ONLY GitHub project memory (abilene-memory-vault), shared across chats. Use when asked about project context: list/search by project or topic, then read relevant pages. No write or push. Different from memory_search (current chat).', {
         'action': {'type': 'string', 'enum': ['status', 'list', 'search', 'read']},
         'query': {'type': 'string'}, 'path': {'type': 'string'},
