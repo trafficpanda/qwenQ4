@@ -1,0 +1,18 @@
+services:
+  qwen:
+    build: .
+    ports:
+      - "127.0.0.1:18100:18100"
+    environment:
+      QWEN_DEFAULT_MODEL: ${QWEN_DEFAULT_MODEL:-qwen4-q4}
+      QWEN_DOWNLOAD_MODEL: ${QWEN_DOWNLOAD_MODEL:-q4}
+      QWEN_AUTO_DOWNLOAD: ${QWEN_AUTO_DOWNLOAD:-1}
+      QWEN_GPU_LAYERS_Q4: ${QWEN_GPU_LAYERS_Q4:-all}
+      QWEN_GPU_LAYERS_Q8: ${QWEN_GPU_LAYERS_Q8:-all}
+      QWEN_THREADS: ${QWEN_THREADS:-8}
+    volumes:
+      - ./models:/app/models
+      - ./qwen_workbench/data:/app/qwen_workbench/data
+      - ./workspace:/app/workspace
+    shm_size: 1gb
+    restart: unless-stopped

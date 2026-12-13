@@ -1,0 +1,1 @@
+{"private":true,"description":"Optional live browser tests; requires a running local model","dependencies":{"playwright":"1.65.3"}}

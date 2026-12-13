@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Qwen Workbench</title><link rel="stylesheet" href="/static/style.css"></head>
+<body>
+<aside id="sidebar">
+  <div class="brand">Qwen</div>
+  <button id="new-chat" class="primary wide">＋ Новый чат</button>
+  <div class="section-label">Чаты <span id="chat-count"></span></div>
+  <nav id="chats" aria-label="Чаты"></nav>
+  <div class="sidebar-bottom"><button id="settings-button" class="quiet settings-link">⚙ <span>Настройки</span></button></div>
+</aside>
+<main>
+  <header>
+    <button id="toggle-sidebar" class="icon mobile">☰</button>
+    <div class="chat-heading"><h1 id="chat-title">Новый чат</h1><span id="engine-status"><i></i> Проверяю движок…</span></div>
+    <div class="header-actions"><button id="more-button" class="icon" title="Меню чата" aria-label="Меню чата">⋯</button><div id="chat-menu" hidden><button id="rename-chat" class="quiet">Переименовать</button><button id="export-chat" class="quiet">Экспорт</button><button id="files-button" class="quiet">Файлы <span id="file-count">0</span></button><button id="activity-button" class="quiet">Ход работы</button></div></div>
+  </header>
+  <div id="banner" role="status" hidden></div>
+  <div class="workspace">
+    <section class="conversation">
+      <div id="messages" aria-live="polite"></div>
+      <div id="run-status" hidden><span class="spinner"></span><span id="run-status-text"></span><span id="run-elapsed"></span></div>
+      <div id="run-error" hidden></div>
+      <div class="composer-area">
+        <div id="queue" aria-live="polite"></div><details id="downloads-panel" hidden><summary>Файлы и результаты</summary><div id="downloads"></div></details><div id="attachments"></div>
+        <div class="composer">
+          <textarea id="prompt" rows="2" placeholder="Написать сообщение…" aria-label="Сообщение"></textarea>
+          <div class="composer-bottom">
+            <div class="composer-tools"><button id="attach" class="icon" title="Прикрепить файлы" aria-label="Прикрепить файлы">＋</button><input id="file-input" type="file" multiple hidden></div><div class="composer-options"><select id="model" aria-label="Модель" title="Модель"></select><select id="profile" aria-label="Режим агента" title="Агент выполняет команды; чат без команд только отвечает"></select><select id="effort" aria-label="Усилие рассуждения" title="Режим следующего ответа. Не перезагружает модель."><option value="off">Быстро</option><option value="low">Light</option><option value="high">Standard</option><option value="xhigh">Deep</option></select>
+            <button id="send" class="send-button" title="Отправить" aria-label="Отправить">↑</button><button id="stop" class="send-button" title="Остановить" aria-label="Остановить" hidden>■</button></div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <aside id="files-panel" hidden><div class="panel-title">Файлы чата<button id="close-files" class="icon">×</button></div><div id="file-list"></div></aside>
+  </div>
+</main>
+<dialog id="settings"><form method="dialog"><div class="dialog-head"><h2>Настройки рабочей среды</h2><button class="icon">×</button></div></form>
+  <div class="settings-body">
+    <h3>Модель и режим</h3>
+    <div class="settings-row"><label>Контекст<select id="context" aria-label="Размер контекста"><option value="8192">8 192</option><option value="16384">16 384</option><option value="32768" selected>32 768</option><option value="65536">65 536</option><option value="131072">131 072</option></select></label><label>Оформление<select id="theme" aria-label="Тема"><option value="system">Системное</option><option value="light">Светлое</option><option value="dark" selected>Тёмное</option></select></label></div>
+    <div class="settings-actions"><button id="load-model" class="secondary" type="button">Загрузить модель</button><button id="unload-model" class="secondary" type="button">Выгрузить модель</button><button id="model-log" class="quiet" type="button">Журнал модели</button><button id="open-browser" class="quiet" type="button">Открыть браузер</button></div>
+    <p id="model-note"></p><p id="permission-note"></p><p id="context-meter"></p>
+    <h3>Ответы и агент</h3>
+    <p>Усилие рядом с моделью: «Быстро» — без рассуждения; Light — лёгкое; Standard — стандартное; Deep — глубокое. Это уровни Qwen4 off / low / high / xhigh. Модель при переключении режима не перезагружается. Для скорости по умолчанию выбран Q4 + «Быстро».</p>
+    <p>Размер одного прохода включает рассуждение и текст. Длинный ответ продолжается автоматически в следующих проходах в пределах общего числа шагов. В режимах Light / Standard / Deep на рассуждение отводится максимум половина выбранного лимита; остальное резервируется для итогового ответа. При лимите 2048 это до 1024 токенов рассуждения. Сам текст рассуждения не сохраняется и не показывается; во время обработки виден статус «Рассуждает…».</p>
+    <div class="settings-row"><label>Токенов за проход: рассуждение + ответ<input id="max-output" type="number" min="128" max="16384" value="2048"></label><label>Шагов агента · 0 = без ограничения<input id="max-steps" type="number" min="0" max="10000" value="0"></label></div>
+    <p>Контекст — это вопрос, история, инструкции, результаты инструментов и запас на ответ вместе. При заполнении ранняя история сворачивается в сводку. Оригиналы остаются в базе и доступны через поиск памяти. Число токенов считается токенизатором выбранного Qwen4.</p>
+    <h3>Рабочая папка и доступ</h3><code id="workspace-path"></code><p>Файловый инструмент ограничен папкой Qwen. Терминал в режиме «Агент» выполняется от вашего пользователя macOS и не является системной песочницей. Действия видны в журнале. Агент получает доступ к браузеру в отдельном профиле, а не к вашим открытым вкладкам.</p>
+    <h3>SSH-серверы</h3><div id="ssh-list"></div><form id="ssh-form"><div class="settings-row"><label>Имя профиля<input name="name" required placeholder="my-server"></label><label>Хост / SSH-алиас<input name="host" required placeholder="example.com"></label></div><div class="settings-row"><label>Пользователь<input name="user" placeholder="ubuntu"></label><label>Порт<input name="port" type="number" value="22" min="1" max="65535"></label></div><label>Путь к ключу, необязательно<input name="identity" placeholder="~/.ssh/id_ed25519"></label><button class="secondary" type="submit">Сохранить сервер</button></form><p>Используются SSH-agent / локальные ключи и known_hosts. Пароли в оболочке не хранятся. Первый доверенный вход на новый сервер выполните обычной командой ssh в терминале; неизвестный ключ хоста не принимается автоматически.</p>
+    <h3>Явные ограничения</h3><ul id="limits"></ul><p>PDF с текстовым слоем, DOCX, XLSX, CSV и текстовый код извлекаются локально. Сканам нужен OCR. Изображения можно прикреплять и просматривать; vision-projector пока не подключён, модель не анализирует пиксели. Для снимков экрана и управления macOS могут потребоваться разрешения системы.</p>
+    <h3>Данные и диагностика</h3><code id="data-path"></code><button id="diagnostics" class="quiet">Показать диагностику</button><p>Закрытие вкладки не прерывает задачу. Перезапуск приложения помечает незавершённые задачи как прерванные, не повторяя команды автоматически. «Остановить» прекращает текущую генерацию и запущенный процесс, но не отменяет уже выполненные изменения.</p>
+  </div>
+</dialog>
+<dialog id="activity-dialog"><form method="dialog"><div class="dialog-head"><h2>Ход работы <span id="activity-count">0</span></h2><button class="icon">×</button></div></form><div id="activity"><div class="empty-activity">Пока нет действий.</div></div></dialog>
+<dialog id="details"><form method="dialog"><div class="dialog-head"><h2 id="details-title">Подробности</h2><button class="icon">×</button></div></form><pre id="details-content"></pre></dialog>
+<div id="toast" role="status" hidden></div>
+<script src="/static/app.js"></script>
+</body></html>

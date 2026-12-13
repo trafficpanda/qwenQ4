@@ -1,0 +1,16 @@
+*
+!Dockerfile
+!qwen_workbench/
+!qwen_workbench/*.py
+!qwen_workbench/requirements.lock
+!qwen_workbench/static/
+!qwen_workbench/static/**
+!scripts/
+!scripts/**
+!deploy/
+!deploy/**
+!memory/
+!memory/START.md
+qwen_workbench/data/
+qwen_workbench/.venv/
+**/__pycache__/

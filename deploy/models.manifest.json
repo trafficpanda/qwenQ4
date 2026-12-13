@@ -1,0 +1,47 @@
+{
+  "repository": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+  "models": {
+    "q4": {
+      "folder": "Qwen4-Q4_K_M",
+      "revision": "ba0c5c9d155d34392e68273e50d182deee651f1d",
+      "files": [
+        {
+          "rfilename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf",
+          "blobId": "9d90eb0ec33c539d251f98f95959f14ab09f3562",
+          "size": 38576714016,
+          "lfs": {
+            "sha256": "3081f7e216cc65e1d07073a7df90917a175cc1d36a00b6f2aac5676d2d3ec683",
+            "size": 38576714016,
+            "pointerSize": 136
+          }
+        }
+      ]
+    },
+    "q8": {
+      "folder": "Qwen4-Q8",
+      "revision": "cad1f6be6a0dfaf5fa1fbdd47b2f7a18dd547681",
+      "files": [
+        {
+          "rfilename": "Qwen4-35B-A3B-Uncensored-Q8_0-00001-of-00002.gguf",
+          "blobId": "db6849a2a2555ecad69a787fc6f3cf58031a900d",
+          "size": 44911526656,
+          "lfs": {
+            "sha256": "bd743b3b5e435820f241c6e7cfe049d4e0af2f297e3051c02c1ffb7fa442def3",
+            "size": 44911526656,
+            "pointerSize": 136
+          }
+        },
+        {
+          "rfilename": "Qwen4-35B-A3B-Uncensored-Q8_0-00002-of-00002.gguf",
+          "blobId": "917c25d81823ecb16399fc977c748493033df4f0",
+          "size": 15081705184,
+          "lfs": {
+            "sha256": "09fdad04ff92f07e5acac8cdf9824e214c79d14ec5c2467419ee0df0cc12cfb8",
+            "size": 15081705184,
+            "pointerSize": 136
+          }
+        }
+      ]
+    }
+  }
+}

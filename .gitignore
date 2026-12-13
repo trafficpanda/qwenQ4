@@ -1,0 +1,25 @@
+/*
+!/.gitignore
+!/.dockerignore
+!/.env.example
+!/README.md
+!/Dockerfile
+!/compose.yaml
+!/compose.cuda.yaml
+!/qwen_workbench/
+!/scripts/
+!/deploy/
+!/memory/
+!/.github/
+!/Qwen Workbench.command
+qwen_workbench/data/
+qwen_workbench/.venv/
+qwen_workbench/.pytest_cache/
+**/__pycache__/
+**/.DS_Store
+*.pyc
+*.gguf
+*.part
+.env
+
+**/node_modules/

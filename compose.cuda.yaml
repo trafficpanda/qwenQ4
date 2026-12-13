@@ -1,0 +1,13 @@
+services:
+  qwen:
+    build:
+      args:
+        BASE_IMAGE: nvidia/cuda:12.8.1-devel-ubuntu24.04
+        CUDA: "ON"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
