@@ -277,10 +277,11 @@ function toolResult(name, result, id) {
   if (result?.image?.startsWith('/api/artifacts/')) { const image = node('img'); image.src = result.image; image.alt = 'Снимок инструмента'; item.append(image); }
 }
 function showError(error, runId) {
-  const box = $('run-error'); box.replaceChildren(node('strong', error?.message || 'Неизвестная ошибка')); box.hidden = false;
+  const legacyLimit = error?.code === 'step_limit' && Number($('max-steps').value) === 0;
+  const box = $('run-error'); box.replaceChildren(node('strong', legacyLimit ? 'Предыдущий запуск остановился по старому ограничению шагов. Теперь оно снято — задачу можно продолжить.' : (error?.message || 'Неизвестная ошибка'))); box.hidden = false;
   if (error?.detail) { const detail = node('details'); detail.append(node('summary', 'Технические подробности'), node('pre', error.detail, 'error-detail')); box.append(detail); }
   if (runId) {
-    const retry = node('button', 'Повторить запрос', 'secondary'); retry.onclick = async () => { try { const run = await post(`/api/runs/${runId}/retry`, {model: $('model').value, profile: $('profile').value, effort: $('effort').value, context: Number($('context').value), max_output: Number($('max-output').value), max_steps: Number($('max-steps').value)}); state.run = run.id; state.runStarted = Date.now(); state.seq = 0; box.hidden = true; busy(true); status('Повторяю запрос…'); } catch (e) { toast(e.message); } }; box.append(retry);
+    const retry = node('button', legacyLimit ? 'Продолжить задачу' : 'Повторить запрос', 'secondary'); retry.onclick = async () => { try { const run = await post(`/api/runs/${runId}/retry`, {model: $('model').value, profile: $('profile').value, effort: $('effort').value, context: Number($('context').value), max_output: Number($('max-output').value), max_steps: Number($('max-steps').value)}); state.run = run.id; state.runStarted = Date.now(); state.seq = 0; box.hidden = true; busy(true); status('Повторяю запрос…'); } catch (e) { toast(e.message); } }; box.append(retry);
   }
   const log = node('button', 'Диагностика', 'quiet'); log.onclick = showDiagnostics; box.append(log);
 }
