@@ -41,6 +41,29 @@ MODELS = [
 ]
 
 
+def inference_messages(messages):
+    """Canonical wire history, shared by token counting and generation.
+
+    Continuations are separate persisted UI messages but one assistant turn
+    on the wire. Request another turn explicitly instead of accidental prefill.
+    Tool-call/result boundaries must remain intact. Never mutate stored rows.
+    """
+    result = []
+    for original in messages:
+        item = dict(original)
+        plain = item.get('role') == 'assistant' and not item.get('tool_calls')
+        if plain and not item.get('content'):
+            continue
+        previous = result[-1] if result else None
+        if plain and previous and previous.get('role') == 'assistant' and not previous.get('tool_calls') and isinstance(item.get('content'), str) and isinstance(previous.get('content'), str):
+            result[-1] = {**previous, 'content': previous['content'] + '\n\n' + item['content']}
+        else:
+            result.append(item)
+    if result and result[-1].get('role') == 'assistant' and not result[-1].get('tool_calls'):
+        result.append({'role': 'user', 'content': 'Продолжи последний незавершённый ответ или выполнение задачи с места остановки. Не повторяй уже выданный текст и успешно выполненные действия. Если задача завершена, кратко подведи результат.'})
+    return result
+
+
 class Engine:
     def __init__(self, store):
         self.store = store
@@ -212,6 +235,7 @@ class Engine:
         self.store.save_setting('context', context)
 
     async def count(self, messages, tools=None, effort='off'):
+        messages = inference_messages(messages)
         if self.state['model'] == 'qwen-coder':
             # Conservative estimate; Ollama returns the actual count after inference.
             return int(sum(len(json.dumps(m, ensure_ascii=False)) for m in messages) / 2) + len(json.dumps(tools or [])) // 3 + 32, False
@@ -233,6 +257,7 @@ class Engine:
         return len(response.json()['tokens']), True
 
     async def generate(self, messages, tools, max_tokens, on_chunk, cancel, effort='off'):
+        messages = inference_messages(messages)
         ollama = self.state['model'] == 'qwen-coder'
         body = {'messages': messages, 'stream': True}
         if tools:

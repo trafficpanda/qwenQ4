@@ -616,3 +616,44 @@ async def test_long_single_agent_turn_compacts_completed_steps_and_keeps_goal(st
         assert len(store.messages(chat['id'])) == 25
     finally:
         await kit.close()
+
+
+@pytest.mark.asyncio
+async def test_continuation_wire_history_is_identical_for_count_and_generation(store):
+    from engine import Engine, inference_messages
+    original = [
+        {'role': 'system', 'content': 'Task instructions'},
+        {'role': 'user', 'content': 'Write a long answer'},
+        {'role': 'assistant', 'content': 'FIRST PART'},
+        {'role': 'assistant', 'content': 'SECOND PART'},
+    ]
+    snapshot = json.dumps(original)
+    observed = {}
+    engine = Engine(store); await engine.client.aclose(); engine.state['model'] = 'qwen4-q4'
+    async def transport(request):
+        body = json.loads(request.content)
+        if request.url.path == '/apply-template':
+            observed['count'] = body['messages']
+            return httpx.Response(200, json={'prompt': 'formatted'})
+        if request.url.path == '/tokenize':
+            return httpx.Response(200, json={'tokens': [1, 2]})
+        observed['generate'] = body['messages']
+        assert body['messages'][-1]['role'] == 'user'
+        assert body['messages'][-2]['content'] == 'FIRST PART\n\nSECOND PART'
+        return httpx.Response(200, content=b'data: {"choices":[{"delta":{"content":"DONE"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+    engine.client = httpx.AsyncClient(transport=httpx.MockTransport(transport))
+    async def chunk(part, meta):
+        pass
+    try:
+        await engine.count(original)
+        answer, _, _ = await engine.generate(original, None, 128, chunk, asyncio.Event())
+        assert answer == 'DONE' and observed['count'] == observed['generate']
+        assert json.dumps(original) == snapshot
+        call = {'id': 'tool', 'type': 'function', 'function': {'name': 'shell', 'arguments': '{}'}}
+        tool_history = [{'role':'assistant','content':'','tool_calls':[call]}, {'role':'tool','content':'OK','tool_call_id':'tool'}, {'role':'assistant','content':'Done'}]
+        clean = inference_messages(tool_history)
+        assert clean[0]['tool_calls'] == [call] and clean[1]['tool_call_id'] == 'tool'
+        assert clean[-1]['role'] == 'user'
+        assert inference_messages(clean) == clean  # Repeated normalization is idempotent.
+    finally:
+        await engine.client.aclose()
