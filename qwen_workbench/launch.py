@@ -21,7 +21,8 @@ def request(path, body=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--no-open', action='store_true')
-    parser.add_argument('--no-model', action='store_true')
+    parser.add_argument('--no-model', action='store_true', help='Compatibility: model loading is lazy by default')
+    parser.add_argument('--load-model', action='store_true', help='Preload the selected model')
     args = parser.parse_args()
     python = BASE / '.venv/bin/python'
     if not python.exists():
@@ -51,7 +52,7 @@ def main():
                 time.sleep(.5)
         else:
             raise RuntimeError('Приложение не ответило за 30 секунд. Проверьте data/logs/web.log')
-    if not args.no_model and state['engine']['phase'] in ('offline', 'error'):
+    if args.load_model and not args.no_model and state['engine']['phase'] in ('offline', 'error'):
         request('/api/models/select', {'model': state['settings']['model'], 'context': state['settings']['context']})
     try:
         with urllib.request.urlopen('http://127.0.0.1:18080/redirect-status', timeout=2) as response:

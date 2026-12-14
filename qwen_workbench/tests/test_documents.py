@@ -57,6 +57,8 @@ async def test_stopped_document_keeps_original_and_partial_download(store, tmp_p
             raise asyncio.CancelledError()
     result = await write_document(Engine(), store, '', 'doc-stop', {'path':'report.md','instructions':'Write report'}, [], 128, asyncio.Event())
     assert result['cancelled'] and result['partial'] and result['artifact']
+    assert store.messages('')[-1]['content'] == 'PARTIAL'
+    assert store.one("SELECT seq FROM events WHERE run_id='doc-stop' AND type='delta'")
     assert (tmp_path/'report.md').read_text() == 'ORIGINAL'
 
 

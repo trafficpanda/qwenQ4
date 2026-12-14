@@ -94,11 +94,13 @@ async def test_unlimited_agent_finishes_beyond_thirty_steps(store, monkeypatch):
         async def generate(self, messages, tools, max_tokens, chunk, cancel, effort='off'):
             self.calls += 1
             if self.calls <= 35:
-                return '', [{'id': f'c{self.calls}', 'type': 'function', 'function': {'name': 'files', 'arguments': '{"action":"list"}'}}], {}
+                partial = f'Section {self.calls}: ' + 'Useful findings. ' * 30
+                await chunk(partial, {})
+                return partial, [{'id': f'c{self.calls}', 'type': 'function', 'function': {'name': 'files', 'arguments': '{"action":"list"}'}}], {}
             return 'Finished after 35 tool steps', [], {}
     engine = Many(); kit = ToolKit(store); worker = Agent(store, engine, kit); chat = store.create_chat()
     async def result(*args):
-        return {'entries': []}
+        return {'entries': [engine.calls]}
     monkeypatch.setattr(kit, 'call', result)
     try:
         run = worker.start(chat['id'], request('Long task'))
@@ -213,5 +215,51 @@ async def test_script_generated_binary_can_be_exported_without_modifying_source(
             downloaded = await client.get(result['artifact'])
             assert downloaded.content == body
         assert (tmp_path / 'result.zip').read_bytes() == body
+    finally:
+        await kit.close()
+
+
+@pytest.mark.asyncio
+async def test_repeated_unchanged_tool_results_stop_with_saved_history(store, monkeypatch):
+    class Loop(Engine):
+        async def generate(self, messages, tools, max_tokens, chunk, cancel, effort='off'):
+            self.calls += 1
+            return '', [{'id': f'c{self.calls}', 'type': 'function', 'function': {'name': 'files', 'arguments': '{"action":"list"}'}}], {}
+    engine = Loop(); kit = ToolKit(store); worker = Agent(store, engine, kit); chat = store.create_chat()
+    async def unchanged(*args):
+        return {'entries': []}
+    monkeypatch.setattr(kit, 'call', unchanged)
+    try:
+        run = worker.start(chat['id'], request('Inspect'))
+        await worker.tasks[run['id']]
+        state = store.one('SELECT * FROM runs WHERE id=?', (run['id'],))
+        assert engine.calls == 4
+        assert json.loads(state['error'])['code'] == 'no_progress'
+        assert len([m for m in store.messages(chat['id']) if m['role'] == 'tool']) == 4
+    finally:
+        await kit.close()
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_publishes_result_after_twelve_silent_steps(store, monkeypatch):
+    class Silent(Engine):
+        async def generate(self, messages, tools, max_tokens, chunk, cancel, effort='off'):
+            self.calls += 1
+            if self.calls == 13:
+                assert not tools and 'Publish the useful results' in messages[0]['content']
+                await chunk('Results so far; next section remains.', {})
+                return 'Results so far; next section remains.', [], {}
+            return '', [{'id': f'c{self.calls}', 'type': 'function', 'function': {'name': 'files', 'arguments': '{"action":"list"}'}}], {}
+    engine = Silent(); kit = ToolKit(store); worker = Agent(store, engine, kit); chat = store.create_chat()
+    async def changing(*args):
+        return {'entries': [engine.calls]}
+    monkeypatch.setattr(kit, 'call', changing)
+    try:
+        run = worker.start(chat['id'], request('Research'))
+        await worker.tasks[run['id']]
+        state = store.one('SELECT * FROM runs WHERE id=?', (run['id'],))
+        assert engine.calls == 13
+        assert json.loads(state['error'])['code'] == 'checkpoint'
+        assert store.messages(chat['id'])[-1]['content'] == 'Results so far; next section remains.'
     finally:
         await kit.close()

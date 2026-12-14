@@ -173,6 +173,9 @@ async def test_model_failure_keeps_partial_answer_and_can_retry(store):
         result = store.one('SELECT * FROM runs WHERE id=?', (run['id'],))
         assert result['status'] == 'error' and json.loads(result['error'])['code'] == 'offline'
         assert store.messages(chat['id'])[-1]['content'] == 'Saved partial text'
+        from storage import DATA
+        assert (DATA / 'artifacts' / f'{run["id"]}-answer.md').read_text() == 'Saved partial text'
+        assert any(m['content'] == 'Saved partial text' for m in history_messages(store.messages(chat['id'])))
         retry = worker.start(chat['id'], request, retry=True); await worker.tasks[retry['id']]
         assert len([m for m in store.messages(chat['id']) if m['role'] == 'user']) == 1
     finally:
@@ -657,3 +660,35 @@ async def test_continuation_wire_history_is_identical_for_count_and_generation(s
         assert inference_messages(clean) == clean  # Repeated normalization is idempotent.
     finally:
         await engine.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_idle_unload_waits_for_active_work_and_releases_model(monkeypatch):
+    from types import SimpleNamespace
+    clock = [0]
+    ticks = [0]
+    stopped = []
+    lock = asyncio.Lock()
+    await lock.acquire()
+    async def stop():
+        stopped.append(clock[0])
+    fake_engine = SimpleNamespace(lock=lock, state={'phase': 'ready'}, stop_llama=stop)
+    async def sleep(seconds):
+        ticks[0] += 1
+        if ticks[0] == 1:
+            clock[0] = 1000  # Active request must prevent unloading even after a long time.
+        elif ticks[0] == 2:
+            lock.release()
+            clock[0] = 1299
+        elif ticks[0] == 3:
+            clock[0] = 1301
+        else:
+            raise asyncio.CancelledError()
+    monkeypatch.setattr(web, 'engine', fake_engine)
+    monkeypatch.setattr(web, 'agent', SimpleNamespace(tasks={}))
+    monkeypatch.setattr(web, 'time', SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0]))
+    monkeypatch.setattr(web, 'asyncio', SimpleNamespace(sleep=sleep))
+    with pytest.raises(asyncio.CancelledError):
+        await web.unload_when_idle()
+    assert stopped == [1301]
+    assert fake_engine.state['phase'] == 'offline'

@@ -78,11 +78,27 @@ function renderMessage(message) {
   }
   entry.content = message.content ?? entry.content; entry.extra = message.extra || entry.extra;
   entry.wrapper.hidden = !!(entry.extra.recovery || (entry.extra.tool_calls?.length && !entry.content.trim()));
-  if (entry.content.length > 24000) {
+  if (!entry.expanded && entry.content.length > 24000) {
     markdown(entry.body, entry.content.slice(0, 12000) + '\n\n… Большой ответ: полная версия доступна в файлах и результатах. …\n\n' + entry.content.slice(-4000));
   } else markdown(entry.body, entry.content);
   entry.files.replaceChildren();
-  if (entry.extra.full_message_url) { const link = node('a', '↓ Полное сообщение', 'file-link'); link.href = entry.extra.full_message_url; link.target = '_blank'; files.append(link); }
+  if (!entry.expanded && (entry.extra.full_message_url || entry.content.length > 24000)) {
+    const expand = node('button', 'Показать весь текст', 'file-link');
+    expand.onclick = async () => {
+      expand.disabled = true;
+      try {
+        if (entry.extra.full_message_url) {
+          const response = await fetch(entry.extra.full_message_url);
+          if (!response.ok) throw new Error('Не удалось загрузить полный текст');
+          entry.content = await response.text();
+        }
+        entry.expanded = true;
+        renderMessage({id: message.id, role: message.role, content: entry.content, extra: entry.extra});
+      } catch (error) { toast(error.message); expand.disabled = false; }
+    };
+    entry.files.append(expand);
+  }
+  if (entry.extra.full_message_url) { const link = node('a', '↓ Полное сообщение', 'file-link'); link.href = entry.extra.full_message_url; link.target = '_blank'; entry.files.append(link); }
   for (const id of entry.extra.files || []) { const file = state.files.find(f => f.id === id); if (file) entry.files.append(fileLink(file)); }
   const metrics = entry.extra.metrics;
   const effortLabels = {off: '', low: 'Light', high: 'Standard', xhigh: 'Deep'};

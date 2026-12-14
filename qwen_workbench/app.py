@@ -25,17 +25,42 @@ toolkit = ToolKit(store)
 agent = Agent(store, engine, toolkit)
 
 
+async def unload_when_idle():
+    idle_since = time.monotonic()
+    while True:
+        await asyncio.sleep(15)
+        if engine.lock.locked() or agent.tasks or engine.state['phase'] in ('loading', 'queued'):
+            idle_since = time.monotonic()
+            continue
+        if engine.state['phase'] != 'ready':
+            idle_since = time.monotonic()
+            continue
+        if time.monotonic() - idle_since >= 300:
+            async with engine.lock:
+                if not agent.tasks and engine.state['phase'] == 'ready':
+                    await engine.stop_llama()
+                    engine.state.update(phase='offline', error=None, since=time.time())
+            idle_since = time.monotonic()
+
+
 @asynccontextmanager
 async def lifespan(app):
     store.execute("UPDATE runs SET status='interrupted',error='Приложение было перезапущено. История сохранена; повторите запрос.' WHERE status='running'")
     store.execute("UPDATE chats SET profile='developer' WHERE profile IN ('operator','researcher')")
     await engine.attach()
     agent.restore_queue()
+    idle_task = asyncio.create_task(unload_when_idle())
     yield
+    idle_task.cancel()
+    try:
+        await idle_task
+    except asyncio.CancelledError:
+        pass
     agent.shutting_down = True
     for run_id in list(agent.tasks):
         await agent.stop(run_id, reason='shutdown')
     await toolkit.close()
+    await engine.stop_llama()
     await engine.client.aclose()
 
 

@@ -60,6 +60,9 @@ async def write_document(engine, store, chat_id, run_id, args, messages, max_out
             tail = previous_file.read().decode('utf-8', errors='replace')[-1500:]
     previous_part = None
     repeats = 0
+    live_id = None
+    live_content = ''
+    completed_part = False
     try:
         with draft.open('a', encoding='utf-8', newline='') as output:
             while True:
@@ -70,12 +73,20 @@ async def write_document(engine, store, chat_id, run_id, args, messages, max_out
                     prompt = base + [
                         {'role': 'assistant', 'content': tail},
                         {'role': 'user', 'content': 'Continue the same file immediately from this point. Do not repeat previous text or introduce another file. Stop when the document is complete.'}]
+                live_content = ''
+                completed_part = False
+                live_id = store.message(chat_id, 'assistant', '', {'run_id': run_id, 'status': 'streaming', 'document': str(path)})
+                store.event(run_id, 'assistant_start', {'message_id': live_id})
                 async def chunk(part, meta):
-                    nonlocal total, tail, last_notice
+                    nonlocal total, tail, last_notice, live_content
                     if cancel.is_set():
                         raise asyncio.CancelledError()
                     if part:
                         output.write(part)
+                        output.flush()
+                        live_content += part
+                        store.update_message(live_id, live_content)
+                        store.event(run_id, 'delta', {'message_id': live_id, 'text': part})
                         total += len(part.encode('utf-8'))
                         tail = (tail + part)[-1500:]
                     if time.monotonic() - last_notice > 1:
@@ -84,6 +95,10 @@ async def write_document(engine, store, chat_id, run_id, args, messages, max_out
                         last_notice = time.monotonic()
                 answer, calls, meta = await engine.generate(prompt, None, max_output, chunk, cancel, effort='off')
                 output.flush()
+                completed_part = True
+                extra = {'run_id': run_id, 'status': 'complete', 'document': str(path)}
+                store.update_message(live_id, live_content, extra)
+                store.event(run_id, 'assistant_done', {'message_id': live_id, 'extra': extra})
                 if calls:
                     return {'error': 'Document writer returned an unexpected tool call; draft preserved.', 'artifact': url, 'partial': True}
                 if not answer:
@@ -120,3 +135,9 @@ async def write_document(engine, store, chat_id, run_id, args, messages, max_out
                 'notice': 'Document generation stopped; draft saved, destination unchanged.'}
     except Exception as error:
         return {'error': str(error), 'partial': True, 'artifact': url, 'bytes': total}
+
+    finally:
+        if live_id and not completed_part:
+            extra = {'run_id': run_id, 'status': 'cancelled' if cancel.is_set() else 'error', 'document': str(path)}
+            store.update_message(live_id, live_content, extra)
+            store.event(run_id, 'assistant_done', {'message_id': live_id, 'extra': extra})
