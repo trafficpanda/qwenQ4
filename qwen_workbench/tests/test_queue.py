@@ -220,46 +220,173 @@ async def test_script_generated_binary_can_be_exported_without_modifying_source(
 
 
 @pytest.mark.asyncio
-async def test_repeated_unchanged_tool_results_stop_with_saved_history(store, monkeypatch):
-    class Loop(Engine):
+@pytest.mark.parametrize('repeated', [False, True])
+async def test_unlimited_task_reports_and_continues_beyond_twelve_steps(store, monkeypatch, repeated):
+    class Working(Engine):
+        reports = 0
         async def generate(self, messages, tools, max_tokens, chunk, cancel, effort='off'):
+            if 'Write a concise progress update' in messages[0]['content']:
+                assert not tools and effort == 'off'
+                self.reports += 1
+                answer = f'Промежуточный результат {self.reports}: реальные данные.'
+                await chunk(answer, {})
+                return answer, [], {}
+            assert not any('Промежуточный результат' in m.get('content', '') for m in messages)
             self.calls += 1
+            if self.calls > 30:
+                await chunk('Finished with all results.', {})
+                return 'Finished with all results.', [], {}
             return '', [{'id': f'c{self.calls}', 'type': 'function', 'function': {'name': 'files', 'arguments': '{"action":"list"}'}}], {}
-    engine = Loop(); kit = ToolKit(store); worker = Agent(store, engine, kit); chat = store.create_chat()
-    async def unchanged(*args):
-        return {'entries': []}
-    monkeypatch.setattr(kit, 'call', unchanged)
+    engine = Working(); kit = ToolKit(store); worker = Agent(store, engine, kit); chat = store.create_chat()
+    async def result(*args):
+        return {'entries': [] if repeated else [engine.calls]}
+    monkeypatch.setattr(kit, 'call', result)
     try:
-        run = worker.start(chat['id'], request('Inspect'))
+        run = worker.start(chat['id'], request('Research'))
         await worker.tasks[run['id']]
         state = store.one('SELECT * FROM runs WHERE id=?', (run['id'],))
-        assert engine.calls == 4
-        assert json.loads(state['error'])['code'] == 'no_progress'
-        assert len([m for m in store.messages(chat['id']) if m['role'] == 'tool']) == 4
+        assert state['status'] == 'complete', state
+        assert engine.calls == 31 and engine.reports >= 7
+        rows = store.messages(chat['id'])
+        assert len([r for r in rows if r['role'] == 'user']) == 1
+        assert len([r for r in rows if r['extra'].get('progress_report')]) == engine.reports
+        assert rows[-1]['content'] == 'Finished with all results.'
+        from storage import DATA
+        artifact = (DATA / 'artifacts' / f'{run["id"]}-answer.md').read_text()
+        assert 'Промежуточный результат 1' in artifact and 'Finished with all results.' in artifact
     finally:
         await kit.close()
 
 
 @pytest.mark.asyncio
-async def test_checkpoint_publishes_result_after_twelve_silent_steps(store, monkeypatch):
-    class Silent(Engine):
+@pytest.mark.parametrize('cached,expected_step', [(0, 1), (23900, 4)])
+async def test_progress_token_budget_excludes_cached_prompt_tokens(store, monkeypatch, cached, expected_step):
+    class Working(Engine):
+        report_steps = []
         async def generate(self, messages, tools, max_tokens, chunk, cancel, effort='off'):
+            if 'Write a concise progress update' in messages[0]['content']:
+                self.report_steps.append(self.calls)
+                await chunk('Проверенные результаты', {})
+                return 'Проверенные результаты', [], {}
             self.calls += 1
-            if self.calls == 13:
-                assert not tools and 'Publish the useful results' in messages[0]['content']
-                await chunk('Results so far; next section remains.', {})
-                return 'Results so far; next section remains.', [], {}
-            return '', [{'id': f'c{self.calls}', 'type': 'function', 'function': {'name': 'files', 'arguments': '{"action":"list"}'}}], {}
-    engine = Silent(); kit = ToolKit(store); worker = Agent(store, engine, kit); chat = store.create_chat()
-    async def changing(*args):
+            if self.calls > 4:
+                return 'Done', [], {}
+            return '', [{'id': f'c{self.calls}', 'type': 'function', 'function': {'name': 'files', 'arguments': '{"action":"list"}'}}], {'usage': {'prompt_tokens':24000, 'completion_tokens':20, 'prompt_tokens_details':{'cached_tokens':cached}}}
+    engine = Working(); engine.report_steps = []; kit = ToolKit(store); worker = Agent(store, engine, kit); chat = store.create_chat()
+    async def result(*args):
         return {'entries': [engine.calls]}
-    monkeypatch.setattr(kit, 'call', changing)
+    monkeypatch.setattr(kit, 'call', result)
     try:
         run = worker.start(chat['id'], request('Research'))
         await worker.tasks[run['id']]
-        state = store.one('SELECT * FROM runs WHERE id=?', (run['id'],))
-        assert engine.calls == 13
-        assert json.loads(state['error'])['code'] == 'checkpoint'
-        assert store.messages(chat['id'])[-1]['content'] == 'Results so far; next section remains.'
+        assert engine.report_steps[0] == expected_step
+        assert store.one('SELECT status FROM runs WHERE id=?', (run['id'],))['status'] == 'complete'
     finally:
         await kit.close()
+
+
+@pytest.mark.asyncio
+async def test_report_failure_preserves_partial_and_does_not_stop_task(store, monkeypatch):
+    class Working(Engine):
+        async def generate(self, messages, tools, max_tokens, chunk, cancel, effort='off'):
+            if 'Write a concise progress update' in messages[0]['content']:
+                await chunk('Saved report fragment', {})
+                raise RuntimeError('Report stream failed')
+            self.calls += 1
+            if self.calls > 4:
+                return 'Final result', [], {}
+            return '', [{'id': f'c{self.calls}', 'type': 'function', 'function': {'name': 'files', 'arguments': '{"action":"list"}'}}], {}
+    engine = Working(); kit = ToolKit(store); worker = Agent(store, engine, kit); chat = store.create_chat()
+    async def result(*args):
+        return {'entries': [engine.calls]}
+    monkeypatch.setattr(kit, 'call', result)
+    try:
+        run = worker.start(chat['id'], request('Research'))
+        await worker.tasks[run['id']]
+        assert store.one('SELECT status FROM runs WHERE id=?', (run['id'],))['status'] == 'complete'
+        report = next(r for r in store.messages(chat['id']) if r['extra'].get('progress_report'))
+        assert report['content'] == 'Saved report fragment' and report['extra']['status'] == 'error'
+    finally:
+        await kit.close()
+
+
+@pytest.mark.asyncio
+async def test_progress_report_keeps_working_prefix_and_tools_for_cache(store):
+    prefix = [{'role':'system','content':'Original agent instructions'}, {'role':'user','content':'Original task'}, {'role':'assistant','content':'Existing useful result'}]
+    schemas = [{'type':'function','function':{'name':'files'}}]
+    class Cached(Engine):
+        async def generate_report(self, messages, tools, max_tokens, chunk, cancel, effort='off'):
+            assert messages[:-1] == prefix
+            assert tools == schemas and effort == 'off'
+            assert 'Write a concise progress update' in messages[-1]['content']
+            await chunk('Visible checkpoint without cache reset', {})
+            return 'Visible checkpoint without cache reset', [], {}
+        async def generate(self, *args, **kwargs):
+            raise AssertionError('Report must preserve working cache')
+    kit = ToolKit(store); worker = Agent(store, Cached(), kit); chat = store.create_chat()
+    store.message(chat['id'], 'user', 'Original task')
+    try:
+        await worker.publish_progress(chat['id'], 'cache-check', asyncio.Event(), 512, prefix, schemas)
+        report = store.messages(chat['id'])[-1]
+        assert report['content'] == 'Visible checkpoint without cache reset'
+        assert report['extra']['status'] == 'complete' and report['extra']['progress_report']
+        assert len(prefix) == 3
+    finally:
+        await kit.close()
+
+
+@pytest.mark.asyncio
+async def test_progress_time_budget_publishes_after_long_tool_call(store, monkeypatch):
+    import agent as agent_module
+    from types import SimpleNamespace
+    now = [0]
+    class Working(Engine):
+        reports = 0
+        async def generate(self, messages, tools, max_tokens, chunk, cancel, effort='off'):
+            if 'Write a concise progress update' in messages[0]['content']:
+                self.reports += 1
+                return 'Useful progress', [], {}
+            self.calls += 1
+            if self.calls > 1:
+                return 'Done', [], {}
+            return '', [{'id':'c1','type':'function','function':{'name':'files','arguments':'{"action":"list"}'}}], {}
+    engine = Working(); kit = ToolKit(store); worker = Agent(store, engine, kit); chat = store.create_chat()
+    async def long_tool(*args):
+        now[0] = 121
+        return {'entries':['done']}
+    import time
+    monkeypatch.setattr(agent_module, 'time', SimpleNamespace(monotonic=lambda:now[0],time=time.time))
+    monkeypatch.setattr(kit, 'call', long_tool)
+    try:
+        run = worker.start(chat['id'], request('Research'))
+        await worker.tasks[run['id']]
+        assert engine.reports == 1 and engine.calls == 2
+        assert store.one('SELECT status FROM runs WHERE id=?',(run['id'],))['status'] == 'complete'
+    finally:
+        await kit.close()
+
+
+@pytest.mark.asyncio
+async def test_report_request_keeps_tools_but_disables_execution(store):
+    from engine import Engine as RealEngine
+    schemas = [{'type':'function','function':{'name':'files','parameters':{'type':'object'}}}]
+    seen = []
+    def respond(request):
+        body = json.loads(request.content)
+        assert body['tools'] == schemas and body['tool_choice'] == 'none'
+        assert body['messages'][0]['content'] == 'Unchanged working prefix'
+        seen.append(body)
+        return httpx.Response(200, text='data: '+json.dumps({'choices':[{'delta':{'content':'Real streamed report'},'finish_reason':'stop'}]})+'\n\ndata: [DONE]\n\n')
+    engine = RealEngine(store)
+    await engine.client.aclose()
+    engine.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    engine.state.update(model='qwen4-q4')
+    parts = []
+    async def chunk(part, meta):
+        parts.append(part)
+    try:
+        text, calls, meta = await engine.generate_report([{'role':'system','content':'Unchanged working prefix'},{'role':'user','content':'Report current progress'}], schemas, 512, chunk, asyncio.Event())
+        assert len(seen) == 1 and text == ''.join(parts) == 'Real streamed report'
+        assert calls == []
+    finally:
+        await engine.client.aclose()

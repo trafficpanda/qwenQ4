@@ -256,12 +256,17 @@ class Engine:
             raise model_error(response.text)
         return len(response.json()['tokens']), True
 
-    async def generate(self, messages, tools, max_tokens, on_chunk, cancel, effort='off'):
+    async def generate_report(self, messages, tools, max_tokens, on_chunk, cancel, effort='off'):
+        return await self.generate(messages, tools, max_tokens, on_chunk, cancel, effort=effort, tool_choice='none')
+
+    async def generate(self, messages, tools, max_tokens, on_chunk, cancel, effort='off', tool_choice=None):
         messages = inference_messages(messages)
         ollama = self.state['model'] == 'qwen-coder'
         body = {'messages': messages, 'stream': True}
         if tools:
             body['tools'] = tools
+            if tool_choice is not None and not ollama:
+                body['tool_choice'] = tool_choice
         if ollama:
             converted = []
             for message in messages:
