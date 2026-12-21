@@ -64,32 +64,8 @@ function markdown(target, text) {
 function fileLink(file) {
   const link = node('a', `▤ ${file.name}`, 'file-link'); link.href = `/api/files/${file.id}`; link.target = '_blank'; link.rel = 'noopener'; return link;
 }
-function renderWork(name, result, id, pending = false, args = null) {
-  const key = `work-${id}`;
-  let item = document.getElementById(key);
-  if (!item) {
-    $('messages').querySelector('.welcome')?.remove();
-    item = node('details', undefined, 'work-progress'); item.id = key;
-    $('messages').append(item);
-  }
-  const labels = {shell: 'Команда', files: 'Файлы', project_memory: 'Память проекта', memory_search: 'Поиск в истории', enable_tools: 'Подключение инструментов', browser: 'Браузер', ssh: 'SSH', write_document: 'Запись документа'};
-  const failed = !!result?.error || !!result?.exit_code;
-  const title = `${pending ? 'Выполняется' : failed ? 'Ошибка инструмента' : 'Выполнено'} · ${labels[name] || name}`;
-  const detail = pending ? (args?.command || args?.path || args?.query || JSON.stringify(args || {})) : (result?.output || result?.error || result?.saved || JSON.stringify(result));
-  const preview = String(detail ?? '').slice(0, 2000);
-  const summary = node('summary', title + (preview ? ' · ' + preview.replace(/\s+/g, ' ').slice(0, 160) : ''));
-  item.replaceChildren(summary, node('pre', preview));
-  if (result?.artifact?.startsWith('/api/artifacts/')) {
-    const link = node('a', 'Полный результат'); link.href = result.artifact; link.target = '_blank'; item.append(link);
-  }
-  item.classList.toggle('error', failed);
-}
 function renderMessage(message) {
-  if (message.role === 'tool') {
-    let result; try { result = JSON.parse(message.content); } catch { result = {output: message.content}; }
-    renderWork(message.extra?.name || 'Инструмент', result, message.extra?.tool_call_id || message.id);
-    return;
-  }
+  if (message.role === 'tool') return;
   let entry = state.nodes.get(message.id);
   if (!entry) {
     $('messages').querySelector('.welcome')?.remove();
@@ -311,7 +287,6 @@ function addActivity(kind, summary, full, key) {
   return item;
 }
 function toolResult(name, result, id) {
-  renderWork(name, result, id);
   const error = result?.error || (result?.exit_code && result.exit_code !== 0);
   const item = addActivity(`${error ? '⚠' : '✓'} ${name}`, error ? String(result.error || `Код завершения ${result.exit_code}`) : result?.url || result?.saved || result?.exported || 'Результат получен', result, id);
   item.classList.toggle('error', !!error);
@@ -351,7 +326,7 @@ async function pollRun() {
         const done = data.n_processed ?? data.processed; const total = data.n_prompt_tokens ?? data.total;
         if (done !== undefined) status(`Обрабатываю контекст: ${done}${total ? ` / ${total}` : ''} токенов`);
       }
-      if (event.type === 'tool_start') { renderWork(data.name, null, data.call_id, true, data.arguments); scrollBottom(); status(`Инструмент: ${data.name}…`); addActivity(`◌ ${data.name}`, 'Выполняется…', data.arguments, data.call_id); }
+      if (event.type === 'tool_start') { status(`Инструмент: ${data.name}…`); addActivity(`◌ ${data.name}`, 'Выполняется…', data.arguments, data.call_id); }
       if (event.type === 'tool_result') toolResult(data.name, data.result, data.call_id);
       if (event.type === 'notice') { toast(data.message); addActivity('Ограничение', data.message, data.message); }
       if (event.type === 'error') showError(data, runId);

@@ -13,7 +13,3 @@ dialog{background:var(--side);color:var(--text);border:1px solid var(--line);bor
 #effort{max-width:95px;color:var(--muted)}@media(max-width:650px){#model{max-width:125px}#effort{max-width:78px;font-size:10px}}
 
 .queue-item{display:flex;align-items:center;gap:6px;padding:7px 10px;margin-bottom:6px;border:1px solid var(--line);border-radius:10px;font-size:11px;background:var(--surface)}.queue-item span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.queue-item button{flex-shrink:0;font-size:10px}#downloads-panel{font-size:11px;color:var(--muted);margin:7px 0}#downloads{display:flex;gap:8px;flex-wrap:wrap;padding:6px 0}.message-body .file-link{display:block}
-
-.work-progress { margin: 8px 0; padding: 10px 14px; border: 1px solid var(--border, #555); border-radius: 10px; font-size: 13px; }
-.work-progress summary { cursor: pointer; }
-.work-progress pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }
