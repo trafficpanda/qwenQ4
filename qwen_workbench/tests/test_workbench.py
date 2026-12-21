@@ -145,7 +145,7 @@ class FakeEngine:
 @pytest.mark.asyncio
 async def test_agent_executes_tool_and_returns_result(store):
     kit = ToolKit(store); engine = FakeEngine(); worker = Agent(store, engine, kit)
-    chat = store.create_chat(); request = {'message': 'Run the command', 'files': [], 'model': 'qwen4-q4',
+    chat = store.create_chat(); request = {'message': 'Run the shell command', 'files': [], 'model': 'qwen4-q4',
         'profile': 'developer', 'context': 8192, 'max_output': 512, 'max_steps': 5}
     try:
         run = worker.start(chat['id'], request)
@@ -452,7 +452,7 @@ async def test_bad_tool_json_recovers_without_executing_partial_batch(store, mon
     monkeypatch.setattr(kit, 'call', execute)
     worker = Agent(store, Repairing(), kit); chat = store.create_chat()
     try:
-        run = worker.start(chat['id'], {'message': 'Create a document', 'files': [], 'model': 'qwen4-q4', 'profile': 'developer', 'context': 8192, 'max_output': 512, 'max_steps': 5})
+        run = worker.start(chat['id'], {'message': 'Create a file document', 'files': [], 'model': 'qwen4-q4', 'profile': 'developer', 'context': 8192, 'max_output': 512, 'max_steps': 5})
         await worker.tasks[run['id']]
         assert store.one('SELECT status FROM runs WHERE id=?', (run['id'],))['status'] == 'complete'
         assert executed == [{'action': 'write', 'path': 'x', 'content': 'small chunk'}]

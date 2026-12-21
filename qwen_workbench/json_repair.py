@@ -1,136 +1,137 @@
+"""Parse tool arguments without guessing missing commands or file contents."""
 import json
 
 
-def try_repair_json(raw: str) -> object:
-    """Attempt to repair truncated JSON from llama.cpp tool_call arguments.
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('Duplicate JSON key: ' + key)
+        result[key] = value
+    return result
 
-    Returns a parsed dict on success, or None if all heuristics fail.
-    Never raises.
+
+def _invalid_constant(value):
+    raise ValueError('Invalid JSON constant: ' + value)
+
+
+def parse_tool_arguments(raw):
+    if not isinstance(raw, str) or len(raw) > 1_000_000:
+        raise ValueError('Tool arguments must be a JSON object string below 1 MB')
+    result = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
+    if not isinstance(result, dict):
+        raise ValueError('Tool arguments must be a JSON object')
+    return result
+
+
+def try_repair_json(raw):
+    """Only restore closing containers after a fully quoted string/container.
+
+    Never close an unfinished string, shorten a command, discard a key, or guess
+    a primitive value: all such cases require a fresh model generation.
     """
-    if not raw or not isinstance(raw, str):
-        return None
-
-    # Fast path: already valid JSON.
     try:
-        result = json.loads(raw)
-        if isinstance(result, dict):
-            return result
-        return None
-    except (json.JSONDecodeError, ValueError):
+        return parse_tool_arguments(raw)
+    except (ValueError, TypeError, RecursionError):
         pass
-
-    s = raw.rstrip()
-    if not s:
+    if not isinstance(raw, str) or len(raw) > 1_000_000:
         return None
-
-    # Must start with { to be a tool_call arguments object.
-    if s[0] != '{':
+    text = raw.rstrip()
+    if not text.startswith('{') or text[-1:] not in ('"', '}', ']'):
         return None
-
-    try:
-        s = _close_open_string(s)
-        s = _remove_trailing_comma(s)
-        s = _close_brackets(s)
-
-        # Final attempt at parsing the repaired string.
-        result = json.loads(s)
-        if isinstance(result, dict):
-            return result
-    except (json.JSONDecodeError, ValueError, IndexError):
-        pass
-
-# ── Helpers ──────────────────────────────────────────────────────────────
-
-def _close_open_string(s: str) -> str:
-    """If the string ends inside an unclosed quote, close it."""
-    in_string = False
-    escape = False
-    for ch in s:
-        if escape:
-            escape = False
-            continue
-        if ch == '\\' and in_string:
-            escape = True
-            continue
-        if ch == '"':
-            in_string = not in_string
-    if in_string:
-        # Back up past a trailing backslash so we don't escape the closing quote.
-        if s.endswith('\\'):
-            s = s[:-1]
-        s += '"'
-    return s
-
-
-def _remove_trailing_comma(s: str) -> str:
-    """Remove a trailing comma before a closing brace or bracket."""
-    # Work outside strings only.
-    result = []
-    in_string = False
-    escape = False
-    i = 0
-    while i < len(s):
-        ch = s[i]
-        if escape:
-            escape = False
-            result.append(ch)
-            i += 1
-            continue
-        if ch == '\\' and in_string:
-            escape = True
-            result.append(ch)
-            i += 1
-            continue
-        if ch == '"':
-            in_string = not in_string
-            result.append(ch)
-            i += 1
-            continue
-        if not in_string and ch == ',':
-            # Look ahead past whitespace for } or ].
-            j = i + 1
-            while j < len(s) and s[j] in (' ', '\t', '\n', '\r'):
-                j += 1
-            if j < len(s) and s[j] in ('}', ']'):
-                # Skip this comma.
-                i += 1
-                continue
-        result.append(ch)
-        i += 1
-    return ''.join(result)
-
-
-def _close_brackets(s: str) -> str:
-    """Track a stack of open brackets/braces and close them in reverse order."""
-    stack = []  # list of (char, position)
-    in_string = False
-    escape = False
-
-    for ch in s:
-        if escape:
-            escape = False
-            continue
-        if ch =='\\' and in_string:
-            escape = True
-            continue
-        if ch == '"':
-            in_string = not in_string
-            continue
+    stack = []
+    in_string = escape = False
+    for char in text:
         if in_string:
-            continue
-        if ch in ('{', '['):
-            stack.append(ch)
-        elif ch == '}':
-            if stack and stack[-1] == '{':
-                stack.pop()
-        elif ch == ']':
-            if stack and stack[-1] == '[':
-                stack.pop()
+            if escape:
+                escape = False
+            elif char == '\\':
+                escape = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in '{[':
+            stack.append(char)
+        elif char in '}]':
+            if not stack or stack.pop() != ('{' if char == '}' else '['):
+                return None
+    if in_string or escape or not stack:
+        return None
+    try:
+        return parse_tool_arguments(text + ''.join('}' if char == '{' else ']' for char in reversed(stack)))
+    except (ValueError, TypeError, RecursionError):
+        return None
 
-    # Close any remaining open brackets from innermost to outermost.
-    closing = []
-    for opener in reversed(stack):
-        closing.append('}' if opener == '{' else ']')
-    return s + ''.join(closing)
+
+def validate_arguments(value, schema, path='arguments'):
+    """Validate the subset used by the local tool catalog before any execution."""
+    kind = schema.get('type')
+    matches = {'object': isinstance(value, dict), 'array': isinstance(value, list),
+               'string': isinstance(value, str), 'boolean': isinstance(value, bool),
+               'integer': isinstance(value, int) and not isinstance(value, bool),
+               'number': isinstance(value, (int, float)) and not isinstance(value, bool)}
+    if kind in matches and not matches[kind]:
+        raise ValueError(f'{path}: expected {kind}')
+    if 'enum' in schema and value not in schema['enum']:
+        raise ValueError(f'{path}: unsupported value')
+    if isinstance(value, dict):
+        properties = schema.get('properties')
+        for name in schema.get('required', []):
+            if name not in value:
+                raise ValueError(f'{path}: missing required field {name}')
+        if properties is not None:
+            for name, item in value.items():
+                if name not in properties:
+                    raise ValueError(f'{path}: unknown field {name}')
+                validate_arguments(item, properties[name], path + '.' + name)
+    if isinstance(value, list):
+        for item in value:
+            validate_arguments(item, schema.get('items', {}), path + '[]')
+    if isinstance(value, str) and len(value) > schema.get('maxLength', len(value)):
+        raise ValueError(f'{path}: string exceeds maxLength')
 
 
+ACTION_REQUIRED = {
+    ('files', 'write'): ('path', 'content'), ('files', 'append'): ('path', 'content'),
+    ('files', 'export'): ('path',), ('computer', 'applescript'): ('script',),
+    ('browser', 'open'): ('url',), ('browser', 'fill'): ('selector', 'text'),
+    ('browser', 'click'): ('selector',), ('browser', 'download'): ('selector',),
+    ('browser', 'press'): ('key',), ('browser', 'evaluate'): ('script',),
+}
+
+
+def validate_tool_call(call, schemas):
+    if not isinstance(call, dict) or not isinstance(call.get('function'), dict):
+        raise ValueError('Malformed tool call')
+    function = call['function']
+    definition = next((s['function'] for s in schemas if s['function']['name'] == function.get('name')), None)
+    if not definition:
+        raise ValueError('Tool is not enabled for this request')
+    raw = function.get('arguments', '')
+    parsed = try_repair_json(raw)
+    if parsed is None:
+        raise ValueError('Incomplete or invalid JSON arguments')
+    validate_arguments(parsed, definition['parameters'])
+    for key in ACTION_REQUIRED.get((function['name'], parsed.get('action')), ()):
+        if key not in parsed:
+            raise ValueError('Missing field for this action: ' + key)
+    if function['name'] in ('shell', 'ssh') and not parsed['command'].strip():
+        raise ValueError('Empty command')
+    function['arguments'] = json.dumps(parsed, ensure_ascii=False)
+    return parsed
+
+
+def recovery_argument_schema(function):
+    schema = json.loads(json.dumps(function['parameters']))
+    schema['additionalProperties'] = False
+    actions = schema.get('properties', {}).get('action', {}).get('enum')
+    if not actions:
+        return schema
+    variants = []
+    for action in actions:
+        variant = json.loads(json.dumps(schema))
+        variant['properties']['action']['enum'] = [action]
+        variant['required'] = sorted(set(variant.get('required', [])) | set(ACTION_REQUIRED.get((function['name'], action), ())))
+        variants.append(variant)
+    return {'oneOf': variants}

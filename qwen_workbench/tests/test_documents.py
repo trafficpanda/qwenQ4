@@ -63,7 +63,7 @@ async def test_stopped_document_keeps_original_and_partial_download(store, tmp_p
 
 
 @pytest.mark.asyncio
-async def test_file_creation_json_failure_switches_to_plain_document_writer(store, tmp_path, monkeypatch):
+async def test_file_creation_json_failure_offers_plain_document_writer(store, tmp_path, monkeypatch):
     monkeypatch.setattr(tool_module, 'ROOT', tmp_path)
     class Engine:
         state = {'context': 8192}
@@ -79,7 +79,7 @@ async def test_file_creation_json_failure_switches_to_plain_document_writer(stor
                 await chunk('Теперь создаю файл:', {})
                 raise AppError('tool_arguments', 'Truncated JSON', 'missing closing quote')
             if self.round == 2:
-                assert [t['function']['name'] for t in tools] == ['write_document']
+                assert 'write_document' in [t['function']['name'] for t in tools]
                 return '', [{'id':'doc','type':'function','function':{'name':'write_document','arguments':'{"path":"result.md","instructions":"Write report"}'}}], {}
             if self.round == 3:
                 assert tools is None

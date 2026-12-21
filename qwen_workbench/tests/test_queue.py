@@ -103,7 +103,7 @@ async def test_unlimited_agent_finishes_beyond_thirty_steps(store, monkeypatch):
         return {'entries': [engine.calls]}
     monkeypatch.setattr(kit, 'call', result)
     try:
-        run = worker.start(chat['id'], request('Long task'))
+        run = worker.start(chat['id'], request('Long file task'))
         await worker.tasks[run['id']]
         assert engine.calls == 36
         assert store.one('SELECT status FROM runs WHERE id=?', (run['id'],))['status'] == 'complete'
@@ -242,7 +242,7 @@ async def test_unlimited_task_reports_and_continues_beyond_twelve_steps(store, m
         return {'entries': [] if repeated else [engine.calls]}
     monkeypatch.setattr(kit, 'call', result)
     try:
-        run = worker.start(chat['id'], request('Research'))
+        run = worker.start(chat['id'], request('Research file'))
         await worker.tasks[run['id']]
         state = store.one('SELECT * FROM runs WHERE id=?', (run['id'],))
         assert state['status'] == 'complete', state
@@ -277,7 +277,7 @@ async def test_progress_token_budget_excludes_cached_prompt_tokens(store, monkey
         return {'entries': [engine.calls]}
     monkeypatch.setattr(kit, 'call', result)
     try:
-        run = worker.start(chat['id'], request('Research'))
+        run = worker.start(chat['id'], request('Research file'))
         await worker.tasks[run['id']]
         assert engine.report_steps[0] == expected_step
         assert store.one('SELECT status FROM runs WHERE id=?', (run['id'],))['status'] == 'complete'
@@ -301,7 +301,7 @@ async def test_report_failure_preserves_partial_and_does_not_stop_task(store, mo
         return {'entries': [engine.calls]}
     monkeypatch.setattr(kit, 'call', result)
     try:
-        run = worker.start(chat['id'], request('Research'))
+        run = worker.start(chat['id'], request('Research file'))
         await worker.tasks[run['id']]
         assert store.one('SELECT status FROM runs WHERE id=?', (run['id'],))['status'] == 'complete'
         report = next(r for r in store.messages(chat['id']) if r['extra'].get('progress_report'))
@@ -358,7 +358,7 @@ async def test_progress_time_budget_publishes_after_long_tool_call(store, monkey
     monkeypatch.setattr(agent_module, 'time', SimpleNamespace(monotonic=lambda:now[0],time=time.time))
     monkeypatch.setattr(kit, 'call', long_tool)
     try:
-        run = worker.start(chat['id'], request('Research'))
+        run = worker.start(chat['id'], request('Research file'))
         await worker.tasks[run['id']]
         assert engine.reports == 1 and engine.calls == 2
         assert store.one('SELECT status FROM runs WHERE id=?',(run['id'],))['status'] == 'complete'
