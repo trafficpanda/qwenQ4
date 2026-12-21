@@ -14,3 +14,9 @@
 qwen_workbench/data/
 qwen_workbench/.venv/
 **/__pycache__/
+
+.env
+.env.*
+*.bak
+*.bak[0-9]*
+qwen_workbench/scripts/

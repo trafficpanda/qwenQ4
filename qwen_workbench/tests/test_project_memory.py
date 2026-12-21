@@ -20,7 +20,7 @@ def vault(tmp_path):
     (root / 'iona/MEMORY.md').write_text('IONA index\nDeployment: confirmed in source\nNext task: tests\n')
     for args in (['add', '.'], ['-c', 'user.name=Memory Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'Fixture']):
         subprocess.run(['git', '-C', str(root), *args], check=True)
-    memory = ProjectMemory(root / '.git')
+    memory = ProjectMemory(root / '.git', remote=str(root))
     memory.checked = time.monotonic()
     return memory, root
 
@@ -69,3 +69,16 @@ async def test_memory_offline_fallback_reports_cached_revision(vault, monkeypatc
     page = await memory.call({'action': 'read', 'path': 'README.md'})
     assert page['cached_copy'] and 'Network unavailable' in page['warning']
     assert page['text'] == 'Shared project context'
+
+
+@pytest.mark.asyncio
+async def test_unconfigured_memory_does_not_read_cache_or_access_network(tmp_path, monkeypatch):
+    monkeypatch.delenv('QWEN_MEMORY_REMOTE', raising=False)
+    memory = ProjectMemory(tmp_path/'private-cache.git')
+    async def forbidden(*args,**kwargs):
+        raise AssertionError('No Git calls without explicit configuration')
+    monkeypatch.setattr(memory,'git',forbidden)
+    for action in ('status','list','search','read'):
+        result = await memory.call({'action':action,'query':'example','path':'README.md'})
+        assert result['configured'] is False
+    assert not memory.cache.exists()

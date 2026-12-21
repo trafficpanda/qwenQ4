@@ -8,6 +8,8 @@ from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
 ROOT = BASE.parent
+from runtime_config import load_environment
+load_environment(ROOT / '.env')
 DATA = Path(os.environ.get('QWEN_DATA_DIR', str(BASE / 'data'))).expanduser().resolve()
 DATA.mkdir(exist_ok=True)
 DATA.chmod(0o700)

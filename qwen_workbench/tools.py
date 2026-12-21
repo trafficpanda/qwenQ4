@@ -38,7 +38,7 @@ SCHEMAS = {
         'append': {'type': 'boolean'}}, ['path', 'instructions']),
     'enable_tools': tool_schema('enable_tools', 'Load tools needed for the task. This only enables capabilities; it does not execute actions. write_document=stream long files without JSON bodies, files=small edits/read/export, shell=terminal, http_request=HTTP, browser=Chrome, ssh=configured servers, computer=macOS AppleScript/screenshot, project_memory=read-only GitHub vault, memory_search=this chat history.', {
         'names': {'type': 'array', 'items': {'type': 'string', 'enum': ['write_document', 'files', 'shell', 'http_request', 'browser', 'ssh', 'computer', 'project_memory', 'memory_search']}}}, ['names']),
-    'project_memory': tool_schema('project_memory', 'READ ONLY GitHub project memory (abilene-memory-vault), shared across chats. Use when asked about project context: list/search by project or topic, then read relevant pages. No write or push. Different from memory_search (current chat).', {
+    'project_memory': tool_schema('project_memory', 'Optional READ ONLY project memory from a user-configured Git repository, shared across chats. Disabled unless QWEN_MEMORY_REMOTE is configured. Use when asked about project context: list/search by project or topic, then read relevant pages. No write or push. Different from memory_search (current chat).', {
         'action': {'type': 'string', 'enum': ['status', 'list', 'search', 'read']},
         'query': {'type': 'string'}, 'path': {'type': 'string'},
         'start_line': {'type': 'integer'}, 'lines': {'type': 'integer'}}, ['action']),

@@ -8,14 +8,13 @@ import time
 
 from storage import DATA
 
-REPOSITORY = 'https://github.com/trafficpanda/abilene-memory-vault'
-REMOTE = os.environ.get('QWEN_MEMORY_REMOTE', 'git@github.com:trafficpanda/abilene-memory-vault.git')
 TEXT_SUFFIXES = {'.md', '.txt', '.rst', '.json', '.yaml', '.yml', '.csv'}
 
 
 class ProjectMemory:
-    def __init__(self, cache=None):
+    def __init__(self, cache=None, remote=None):
         self.cache = Path(cache or DATA / 'memory-vault.git')
+        self.remote = remote if remote is not None else os.environ.get('QWEN_MEMORY_REMOTE', '')
         self.lock = asyncio.Lock()
         self.checked = 0
         self.warning = None
@@ -49,6 +48,8 @@ class ProjectMemory:
         return None
 
     async def snapshot(self):
+        if not self.remote:
+            raise RuntimeError('Память проектов не настроена: укажите свой QWEN_MEMORY_REMOTE в .env.')
         if not (self.cache / 'HEAD').exists():
             self.cache.mkdir(parents=True, exist_ok=True)
             await self.git('init', '--bare', str(self.cache))
@@ -56,7 +57,7 @@ class ProjectMemory:
         if time.monotonic() - self.checked >= 300 or not self.checked:
             try:
                 # Fetch reads GitHub; never stage, commit, push or edit the source.
-                await self.git('fetch', '--depth=1', '--no-tags', REMOTE, 'HEAD')
+                await self.git('fetch', '--depth=1', '--no-tags', self.remote, 'HEAD')
                 self.checked = time.monotonic()
                 self.warning = warning = None
             except (RuntimeError, TimeoutError) as error:
@@ -81,13 +82,15 @@ class ProjectMemory:
         action = args.get('action')
         if action not in ('status', 'list', 'search', 'read'):
             return {'error': 'Память доступна только для чтения: status, list, search, read.'}
+        if not self.remote:
+            return {'configured': False, 'read_only': True, 'notice': 'Память проектов необязательна и не настроена. Для подключения своего Git-репозитория укажите QWEN_MEMORY_REMOTE в .env; для обычного чата это не требуется.'}
         query = str(args.get('query', '')).strip()
         if action == 'search' and (not query or len(query) > 200):
             return {'error': 'Для поиска укажите от 1 до 200 символов.'}
         path = self.valid_path(str(args.get('path', ''))) if action == 'read' else None
         async with self.lock:
             revision, warning = await self.snapshot()
-            result = {'repository': REPOSITORY, 'revision': revision, 'read_only': True,
+            result = {'repository': 'Configured project memory', 'revision': revision, 'read_only': True,
                       'cached_copy': bool(warning), 'warning': warning}
             if action == 'status':
                 return result

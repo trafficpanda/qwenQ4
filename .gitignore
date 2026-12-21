@@ -23,3 +23,13 @@ qwen_workbench/.pytest_cache/
 .env
 
 **/node_modules/
+
+# Local drafts, credentials and machine-specific helper scripts
+*.bak
+*.bak[0-9]*
+.env.*
+!.env.example
+qwen_workbench/scripts/
+
+/memory/*
+!/memory/START.md

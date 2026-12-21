@@ -8,6 +8,8 @@ import time
 import urllib.request
 
 BASE = Path(__file__).resolve().parent
+from runtime_config import load_environment
+load_environment(BASE.parent / '.env')
 URL = 'http://127.0.0.1:18100'
 
 

@@ -9,6 +9,9 @@ import sys
 from download_model import download
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'qwen_workbench'))
+from runtime_config import load_environment
+load_environment(ROOT / '.env')
 REVISION = 'a0292428f74eb01d5b2c8a79ef032afdbd43a4e0'
 
 
