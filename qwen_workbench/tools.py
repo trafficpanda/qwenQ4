@@ -32,9 +32,11 @@ def tool_schema(name, description, properties, required):
 
 
 SCHEMAS = {
-    'write_document': tool_schema('write_document', 'Create a long report/list/plan/code file. Provide ONLY a path and short instructions; the application generates and streams the body directly to a downloadable file. Never put the full document in arguments. Prefer this over files.write or shell heredocs for long content.', {
+    'write_document': tool_schema('write_document', 'Create a report/list/plan/code file using ONLY a path and short instructions, never the body. HTML/PDF reports use a finite section plan, checked content and responsive print-ready layout. Use layout=custom only for a specifically requested custom website/application/source layout. If interrupted, pass the returned resume checkpoint to continue completed sections without starting over. Prefer this over files.write or shell heredocs for long content.', {
         'path': {'type': 'string', 'maxLength': 500},
         'instructions': {'type': 'string', 'maxLength': 1000},
+        'layout': {'type': 'string', 'enum': ['report', 'custom']},
+        'resume': {'type': 'string', 'maxLength': 250},
         'append': {'type': 'boolean'}}, ['path', 'instructions']),
     'enable_tools': tool_schema('enable_tools', 'Load tools needed for the task. This only enables capabilities; it does not execute actions. write_document=stream long files without JSON bodies, files=small edits/read/export, shell=terminal, http_request=HTTP, browser=Chrome, ssh=configured servers, computer=macOS AppleScript/screenshot, project_memory=read-only GitHub vault, memory_search=this chat history.', {
         'names': {'type': 'array', 'items': {'type': 'string', 'enum': ['write_document', 'files', 'shell', 'http_request', 'browser', 'ssh', 'computer', 'project_memory', 'memory_search']}}}, ['names']),

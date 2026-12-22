@@ -20,7 +20,7 @@ from engine import AppError, Engine
 from storage import BASE, DATA, ROOT, Store
 from tools import PROFILES, ToolKit, extract_file
 
-SERVER_BUILD = hashlib.sha256((BASE / 'documents.py').read_bytes() + (BASE / 'static/app.js').read_bytes()).hexdigest()[:12]
+SERVER_BUILD = hashlib.sha256(b''.join((BASE / name).read_bytes() for name in ('documents.py', 'document_layout.py', 'static/app.js'))).hexdigest()[:12]
 
 store = Store()
 engine = Engine(store)

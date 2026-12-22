@@ -4,8 +4,10 @@ import os
 import shutil
 import time
 import uuid
+from pathlib import Path
 
 from tools import artifact_path, workspace_path
+from document_layout import build_report, report_output_limit
 
 
 async def render_pdf(source, destination):
@@ -41,9 +43,18 @@ async def write_document(engine, store, chat_id, run_id, args, messages, max_out
         return {'error': 'Document path must identify a file.'}
     original = (path.stat().st_mtime_ns, path.stat().st_size) if path.exists() else None
     pdf = path.suffix.lower() == '.pdf'
-    if pdf and args.get('append'):
-        return {'error': 'PDF append is not supported. Create a new complete PDF instead.'}
+    structured = path.suffix.lower() in ('.html', '.htm', '.pdf') and args.get('layout', 'report') != 'custom'
+    if (pdf or structured) and args.get('append'):
+        return {'error': 'For reports use resume with the returned checkpoint, or create a new complete document. HTML/PDF append is not supported.'}
     draft = artifact_path(path.stem + '.html' if pdf else path.name)
+    checkpoint = draft.with_suffix('.document.json')
+    resume = args.get('resume')
+    if resume:
+        if not structured or not isinstance(resume, str) or Path(resume).name != resume or not resume.endswith('.document.json'):
+            return {'error': 'Resume requires a report checkpoint filename returned by write_document.'}
+        checkpoint = draft.parent / resume
+        if not checkpoint.is_file() or checkpoint.is_symlink():
+            return {'error': 'Report checkpoint not found.'}
     if args.get('append') and path.exists():
         shutil.copyfile(path, draft)
     else:
@@ -60,9 +71,11 @@ async def write_document(engine, store, chat_id, run_id, args, messages, max_out
               'Return only the content to save. File: ' + str(path.name) + '\nTask: ' + instructions)
     if pdf:
         header += '\nThe requested output is PDF. Generate a complete self-contained HTML document for printing, with inline CSS and no external assets or scripts. The application will render it to an actual PDF.'
+    if structured:
+        header = 'Document: ' + path.name + '\nTask: ' + instructions
     system = {'role': 'system', 'content': header}
     source_truncated = False
-    budget = engine.state['context'] - max_output - 2304
+    budget = engine.state['context'] - (report_output_limit(engine, max_output) + 4096 if structured else max_output + 2304)
     while True:
         base = [system, {'role': 'user', 'content': 'Reference material:\n' + '\n\n'.join(references)}]
         count, _ = await engine.count(base)
@@ -84,9 +97,14 @@ async def write_document(engine, store, chat_id, run_id, args, messages, max_out
             tail = previous_file.read().decode('utf-8', errors='replace')[-1500:]
     previous_part = None
     repeats = 0
+    report_details = {}
     try:
+        if structured:
+            report_details = await build_report(engine, store, run_id, path, draft, checkpoint,
+                                                base, max_output, cancel, resume=bool(resume))
+            total = draft.stat().st_size
         with draft.open('a', encoding='utf-8', newline='') as output:
-            while True:
+            while not structured:
                 if cancel.is_set():
                     raise asyncio.CancelledError()
                 prompt = base
@@ -160,9 +178,12 @@ async def write_document(engine, store, chat_id, run_id, args, messages, max_out
         return {'saved': str(path), 'artifact': url, 'bytes': total, 'partial': False,
                 'backup': '/api/artifacts/' + backup.name if backup else None,
                 'reference_context_truncated': source_truncated,
-                'full_reference_context': '/api/artifacts/' + source.name if source_truncated else None}
+                'full_reference_context': '/api/artifacts/' + source.name if source_truncated else None,
+                **report_details}
     except asyncio.CancelledError:
-        return {'cancelled': True, 'partial': True, 'artifact': url, 'bytes': total,
+        return {'cancelled': True, 'partial': True, 'artifact': url, 'bytes': draft.stat().st_size,
+                'resume': checkpoint.name if structured and checkpoint.exists() else None,
                 'notice': 'Document generation stopped; draft saved, destination unchanged.'}
     except Exception as error:
-        return {'error': str(error), 'partial': True, 'artifact': url, 'bytes': total}
+        return {'error': str(error), 'partial': True, 'artifact': url, 'bytes': draft.stat().st_size,
+                'resume': checkpoint.name if structured and checkpoint.exists() else None}

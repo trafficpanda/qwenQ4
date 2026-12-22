@@ -138,7 +138,7 @@ async def test_html_is_saved_and_downloadable_without_source_in_chat(store,tmp_p
         async def generate(self,messages,tools,max_tokens,chunk,cancel,effort='off'):
             await chunk(html,{})
             return html,[],{'finish_reason':'stop'}
-    result=await write_document(Engine(),store,'','html-file-only',{'path':'presentation.html','instructions':'Write HTML presentation'},[],128,asyncio.Event())
+    result=await write_document(Engine(),store,'','html-file-only',{'path':'presentation.html','instructions':'Write custom HTML presentation','layout':'custom'},[],128,asyncio.Event())
     assert (tmp_path/'presentation.html').read_text()==html
     assert result['partial'] is False
     rows=store.messages('')
@@ -169,7 +169,7 @@ async def test_pdf_uses_renderer_and_does_not_publish_html_under_pdf_extension(s
         assert source.read_text()==html
         destination.write_bytes(pdf)
     monkeypatch.setattr(documents,'render_pdf',renderer)
-    result=await write_document(Engine(),store,'','pdf-file-only',{'path':'report.pdf','instructions':'Write a report'},[],128,asyncio.Event())
+    result=await write_document(Engine(),store,'','pdf-file-only',{'path':'report.pdf','instructions':'Write a report','layout':'custom'},[],128,asyncio.Event())
     assert result['partial'] is False
     assert (tmp_path/'report.pdf').read_bytes()==pdf
     assert result['bytes']==len(pdf) and result['artifact'].endswith('.pdf')
