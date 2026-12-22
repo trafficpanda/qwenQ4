@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 import asyncio
+import hashlib
 import json
 import mimetypes
 import os
@@ -18,6 +19,8 @@ from agent import Agent
 from engine import AppError, Engine
 from storage import BASE, DATA, ROOT, Store
 from tools import PROFILES, ToolKit, extract_file
+
+SERVER_BUILD = hashlib.sha256((BASE / 'documents.py').read_bytes() + (BASE / 'static/app.js').read_bytes()).hexdigest()[:12]
 
 store = Store()
 engine = Engine(store)
@@ -118,7 +121,7 @@ async def clear_legacy_worker():
     return Response("self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil((async()=>{await self.registration.unregister();for(const k of await caches.keys())await caches.delete(k);})()));", media_type='application/javascript')
 
 
-@app.get('/static/{name}')
+@app.api_route('/static/{name}', methods=['GET', 'HEAD'])
 async def static_file(name: str):
     if name not in ('app.js', 'style.css'):
         raise HTTPException(404)
@@ -129,7 +132,7 @@ async def static_file(name: str):
 async def state():
     if engine.state['phase'] == 'ready' and not engine.lock.locked() and not await engine.health():
         engine.state.update(phase='offline', error={'code': 'offline', 'message': 'Сервер модели остановился. История и интерфейс сохранены; нажмите «Загрузить модель».', 'detail': ''})
-    return {'engine': {**engine.state, 'busy': engine.lock.locked()}, 'models': engine.catalog(), 'profiles': {k: PROFILES[k] for k in ('assistant', 'developer')},
+    return {'build': SERVER_BUILD, 'engine': {**engine.state, 'busy': engine.lock.locked()}, 'models': engine.catalog(), 'profiles': {k: PROFILES[k] for k in ('assistant', 'developer')},
             'settings': {'model': store.setting('model', os.environ.get('QWEN_DEFAULT_MODEL', 'qwen4-q4')), 'context': store.setting('context', 32768),
                          'max_output': store.setting('max_output', 2048), 'max_steps': store.setting('max_steps', 0),
                          'effort': store.setting('effort', 'off')},
@@ -196,7 +199,7 @@ def display_messages(rows):
     result = []
     for row in rows:
         extra = json.loads(row['extra']) if isinstance(row['extra'], str) else dict(row['extra'])
-        content = row['content'] or ''
+        content = '' if extra.get('document') else (row['content'] or '')
         if len(content) > 24000:
             content = content[:12000] + '\n… Полное сообщение доступно по ссылке. …\n' + content[-4000:]
             extra['full_message_url'] = f'/api/messages/{row["id"]}/download'

@@ -47,7 +47,7 @@ function markdown(target, text) {
         const heading = paragraph.match(/^#{1,4}\s+(.+)$/);
         const element = node(heading ? 'h3' : 'p');
         const value = heading ? heading[1] : paragraph;
-        const pattern = /\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g;
+        const pattern = /\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\(((?:https?:\/\/|\/api\/(?:artifacts|files|messages)\/)[^)]+)\)/g;
         let last = 0;
         for (const match of value.matchAll(pattern)) {
           element.append(document.createTextNode(value.slice(last, match.index)));
@@ -66,6 +66,13 @@ function fileLink(file) {
 }
 function renderMessage(message) {
   if (message.role === 'tool') return;
+  state.documentMessages ||= new Set();
+  if (message.extra?.document || state.documentMessages.has(message.id)) {
+    state.documentMessages.add(message.id);
+    state.nodes.get(message.id)?.wrapper.remove();
+    state.nodes.delete(message.id);
+    return;
+  }
   let entry = state.nodes.get(message.id);
   if (!entry) {
     $('messages').querySelector('.welcome')?.remove();
@@ -130,7 +137,7 @@ async function selectChat(id) {
   if (state.chat) { localStorage.setItem(`qwen-draft-${state.chat}`, $('prompt').value); localStorage.setItem(`qwen-pending-${state.chat}`, JSON.stringify(state.pending.map(f => f.id))); }
   try {
     const chat = await api(`/api/chats/${id}?view=1`);
-    state.chat = id; state.seq = 0; state.run = null; state.nodes.clear(); state.tools.clear(); state.files = chat.files; state.pending = [];
+    state.chat = id; state.seq = 0; state.run = null; state.nodes.clear(); state.tools.clear(); state.documentMessages = new Set(); state.documentCalls = new Set(); state.files = chat.files; state.pending = [];
     try { const ids = JSON.parse(localStorage.getItem(`qwen-pending-${id}`) || '[]'); state.pending = state.files.filter(f => ids.includes(f.id)); } catch {}
     state.context = null; $('context-meter').textContent = 'История хранится на диске';
     $('messages').replaceChildren(); $('activity').replaceChildren(); $('activity-count').textContent = '0'; $('run-error').hidden = true;
@@ -305,6 +312,7 @@ function showError(error, runId) {
 async function pollRun() {
   if (!state.run || state.polling) return;
   state.polling = true; const runId = state.run; const chatId = state.chat;
+  if (state.documentRun !== runId) { state.documentRun = runId; state.documentCalls = new Set(); }
   try {
     const response = await api(`/api/runs/${runId}/events?after=${state.seq}`);
     if (state.run !== runId || state.chat !== chatId) return;
@@ -314,9 +322,11 @@ async function pollRun() {
       if (event.type === 'user_message') renderMessage(data);
       if (event.type === 'artifact') renderDownloads([data], true);
       if (event.type === 'status') status(data.message);
+      if (event.type === 'assistant_start' && !data.file_result && (data.document || state.documentCalls?.size)) (state.documentMessages ||= new Set()).add(data.message_id);
       if (event.type === 'assistant_start') renderMessage({id: data.message_id, role: 'assistant', content: '', extra: {status: 'streaming'}});
+      if (event.type === 'delta' && !data.file_result && (data.document || state.documentMessages?.has(data.message_id) || state.documentCalls?.size)) { (state.documentMessages ||= new Set()).add(data.message_id); continue; }
       if (event.type === 'delta') { const entry = state.nodes.get(data.message_id); renderMessage({id: data.message_id, role: 'assistant', content: (entry?.content || '') + data.text, extra: {status: 'streaming'}}); status('Пишет ответ…'); scrollBottom(); }
-      if (event.type === 'assistant_done') { const entry = state.nodes.get(data.message_id); if (entry) renderMessage({id: data.message_id, role: 'assistant', content: entry.content, extra: data.extra}); }
+      if (event.type === 'assistant_done') { const entry = state.nodes.get(data.message_id); if (data.extra?.document) (state.documentMessages ||= new Set()).add(data.message_id); if (data.extra?.file_result) state.documentMessages?.delete(data.message_id); if (entry) renderMessage({id: data.message_id, role: 'assistant', content: entry.content, extra: data.extra}); }
       if (event.type === 'context') {
         state.context = data; $('context-meter').textContent = `${data.exact ? '' : '≈ '}${data.tokens.toLocaleString('ru')} / ${data.context.toLocaleString('ru')} токенов · ${data.reserved_output} на ответ`;
       }
@@ -326,6 +336,9 @@ async function pollRun() {
         const done = data.n_processed ?? data.processed; const total = data.n_prompt_tokens ?? data.total;
         if (done !== undefined) status(`Обрабатываю контекст: ${done}${total ? ` / ${total}` : ''} токенов`);
       }
+      if (event.type === 'document_progress') status(`Создаю файл ${data.name} · ${Number(data.bytes).toLocaleString('ru')} байт`);
+      if (event.type === 'tool_start' && data.name === 'write_document') (state.documentCalls ||= new Set()).add(data.call_id);
+      if (event.type === 'tool_result') state.documentCalls?.delete(data.call_id);
       if (event.type === 'tool_start') { status(`Инструмент: ${data.name}…`); addActivity(`◌ ${data.name}`, 'Выполняется…', data.arguments, data.call_id); }
       if (event.type === 'tool_result') toolResult(data.name, data.result, data.call_id);
       if (event.type === 'notice') { toast(data.message); addActivity('Ограничение', data.message, data.message); }
@@ -333,7 +346,7 @@ async function pollRun() {
       if (event.type === 'cancelled') toast(data.message);
     }
     if (!['queued', 'running', 'steering'].includes(response.run.status) && response.events.length < 1000) {
-      state.run = null; busy(false);
+      state.run = null; state.documentCalls?.clear(); busy(false);
       if (['error', 'interrupted', 'cancelled'].includes(response.run.status)) showError(parseRunError(response.run), runId);
       const chat = await api(`/api/chats/${chatId}?view=1`);
       if (state.chat === chatId) { chat.messages.slice(-150).forEach(renderMessage); renderDownloads(chat.downloads || []); $('chat-title').textContent = chat.title; }
@@ -458,3 +471,28 @@ async function boot() {
   setInterval(() => { if (state.run && state.runStarted) $('run-elapsed').textContent = `· ${Math.max(0, Math.floor((Date.now() - state.runStarted) / 1000))} с`; }, 500);
 }
 boot();
+
+
+// A running tab retains its JavaScript even when server files are updated.
+async function checkUIUpdate() {
+  try {
+    const response = await fetch('/static/app.js', {method:'HEAD', cache:'no-store'});
+    const version = response.headers.get('etag');
+    if (!response.ok || !version) return;
+    if (state.uiVersion && state.uiVersion !== version && !$('update-ui')) {
+      const button = node('button', 'Обновить интерфейс', 'quiet'); button.id = 'update-ui';
+      button.title = 'Доступна новая версия. Выполняющаяся задача продолжится после обновления страницы.';
+      button.onclick = () => {
+        if (state.chat) {
+          localStorage.setItem(`qwen-draft-${state.chat}`, $('prompt').value);
+          localStorage.setItem(`qwen-pending-${state.chat}`, JSON.stringify(state.pending.map(file=>file.id)));
+        }
+        location.reload();
+      };
+      document.querySelector('.header-actions').prepend(button);
+    }
+    state.uiVersion ||= version;
+  } catch {}
+}
+checkUIUpdate();
+setInterval(checkUIUpdate, 60000);
