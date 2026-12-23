@@ -516,6 +516,7 @@ class Agent:
                             diagnostic_path = DATA / 'artifacts' / f'{run_id}-tool-error-{step}-{repair_attempt}.json'
                             diagnostic_path.write_text(json.dumps({
                                 'error': error.as_dict(), 'partial_calls': getattr(error, 'partial_calls', []),
+                                'generation_meta': getattr(error, 'generation_meta', {}),
                                 'partial_text': getattr(error, 'partial_text', content)}, ensure_ascii=False, indent=2), encoding='utf-8')
                             self.store.event(run_id, 'artifact', {'url': '/api/artifacts/' + diagnostic_path.name, 'name': 'Диагностика вызова инструмента.json'})
                             if repair_attempt == 2:

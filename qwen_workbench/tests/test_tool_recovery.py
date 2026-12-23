@@ -86,13 +86,20 @@ async def test_constrained_fallback_uses_grammar_and_hides_protocol_json(tmp_pat
             return 100,True
     engine = Counting(store); engine.state.update(model='qwen4-q4')
     await engine.client.aclose()
-    envelope = {'tool':'respond','arguments':{'text':'Useful final answer'}} if final_answer else {'tool':'shell','arguments':{'command':'printf RECOVERED_OK'}}
+    envelope = {'tool':'respond','arguments':{}} if final_answer else {'tool':'shell','arguments':{'command':'printf RECOVERED_OK'}}
+    requests = []
     def respond(request):
         body = json.loads(request.content)
+        requests.append(body)
+        if final_answer and len(requests) == 2:
+            assert 'response_format' not in body and 'tools' not in body
+            return httpx.Response(200,text=sse([{'choices':[{'delta':{'content':'Useful final answer'},'finish_reason':'length'}]}]))
         assert 'tools' not in body and body['max_tokens'] >= 2048
         assert body['reasoning_effort'] == 'off'
         schema = body['response_format']['json_schema']['schema']
         assert schema['oneOf'][0]['properties']['tool']['enum'] == ['shell']
+        assert schema['oneOf'][0]['properties']['arguments']['properties']['command']['maxLength'] == 1500
+        assert schema['oneOf'][-1]['properties']['arguments']['properties'] == {}
         return httpx.Response(200,text=sse([{'choices':[{'delta':{'content':json.dumps(envelope)},'finish_reason':'stop'}]}]))
     engine.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
     parts = []
@@ -103,9 +110,41 @@ async def test_constrained_fallback_uses_grammar_and_hides_protocol_json(tmp_pat
         assert meta['structured_recovery']
         if final_answer:
             assert text == ''.join(parts) == 'Useful final answer' and not calls
+            assert meta['finish_reason'] == 'length' and len(requests) == 2
         else:
             assert text == '' and not ''.join(parts)
             assert json.loads(calls[0]['function']['arguments']) == envelope['arguments']
+    finally:
+        await engine.client.aclose(); store.db.close()
+
+
+@pytest.mark.parametrize('raw,expected', [
+    ('{"command":"printf first\nprintf second"}', {'command':'printf first\nprintf second'}),
+    ('{"content":"a\tb\rc"', {'content':'a\tb\rc'}),
+    ('{"content":"line\\nnext\tend"}', {'content':'line\nnext\tend'}),
+])
+def test_control_character_repair_preserves_existing_escapes(raw,expected):
+    assert try_repair_json(raw) == expected
+
+
+@pytest.mark.asyncio
+async def test_cut_off_recovery_is_never_executed_and_preserves_diagnostic(tmp_path):
+    store = Store(tmp_path/'cutoff.sqlite3')
+    class Counting(Engine):
+        async def count(self,*args,**kwargs):
+            return 100,True
+    engine = Counting(store); engine.state.update(model='qwen4-q4')
+    await engine.client.aclose()
+    partial = '{"tool":"shell","arguments":{"command":"printf partial'
+    engine.client = httpx.AsyncClient(transport=httpx.MockTransport(lambda req:
+        httpx.Response(200,text=sse([{'choices':[{'delta':{'content':partial},'finish_reason':'length'}]}]))))
+    async def chunk(part,meta):
+        assert not part
+    try:
+        with pytest.raises(AppError) as failure:
+            await engine.recover_tool_call([{'role':'user','content':'Run command'}],[SCHEMAS['shell']],128,chunk,asyncio.Event())
+        assert failure.value.partial_text == partial
+        assert failure.value.generation_meta['finish_reason'] == 'length'
     finally:
         await engine.client.aclose(); store.db.close()
 

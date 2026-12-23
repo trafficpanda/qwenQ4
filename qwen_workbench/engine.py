@@ -268,8 +268,7 @@ class Engine:
                 'required': ['tool', 'arguments'], 'additionalProperties': False})
         choices.append({'type': 'object', 'properties': {
             'tool': {'type': 'string', 'enum': ['respond']},
-            'arguments': {'type': 'object', 'properties': {'text': {'type': 'string'}},
-                          'required': ['text'], 'additionalProperties': False}},
+            'arguments': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
             'required': ['tool', 'arguments'], 'additionalProperties': False})
         schema = {'oneOf': choices}
         prompt = [dict(m) for m in messages]
@@ -277,7 +276,7 @@ class Engine:
             ('The last proposed tool batch was malformed and NONE of its actions executed. ' if diagnostic else '') +
             'Continue the original task from the saved successful results. Do not repeat completed actions. '
             'Return ONE JSON object with tool and arguments, matching the required schema. '
-            'For a final answer use tool="respond", arguments={"text":"your answer"}. '
+            'For a user-facing answer use tool="respond", arguments={}. The application will request the actual answer separately as plain text. '
             'Do not put long documents or shell heredocs in arguments: use write_document with path and short instructions. '
             'Keep the next action short and complete. Never guess missing command fragments. '
             'Enabled tools: ' + json.dumps([t['function'] for t in tools], ensure_ascii=False) +
@@ -297,21 +296,33 @@ class Engine:
             effort='off', response_schema=schema)
         try:
             envelope = parse_tool_arguments(text)
+            if meta.get('finish_reason') == 'length' or meta.get('done_reason') == 'length':
+                raise ValueError('Tool call exceeded its output budget; use shorter arguments or write_document. No action executed.')
             if calls or set(envelope) != {'tool', 'arguments'}:
                 raise ValueError('Unexpected recovery envelope')
             if envelope['tool'] == 'respond':
                 arguments = envelope['arguments']
-                if not isinstance(arguments, dict) or set(arguments) != {'text'} or not isinstance(arguments['text'], str):
+                if arguments != {}:
                     raise ValueError('Invalid final answer envelope')
-                await on_chunk(arguments['text'], {})
-                meta['structured_recovery'] = True
-                return arguments['text'], [], meta
+                answer_prompt = [dict(m) for m in messages] + [{'role': 'user', 'content':
+                    'Continue your user-facing answer or explain the results of the completed work in plain text. '
+                    'Do not output a JSON protocol or propose tool calls. Do not claim unperformed actions. '
+                    'If continuing an unfinished answer, do not repeat already delivered text.'}]
+                answer, extra_calls, answer_meta = await self.generate(answer_prompt, None, min(max_tokens, allowance),
+                    on_chunk, cancel, effort='off')
+                if extra_calls:
+                    raise ValueError('Unexpected call during plain-text answer')
+                answer_meta['structured_recovery'] = True
+                return answer, [], answer_meta
             call = {'id': f'recovered_{time.time_ns()}', 'type': 'function', 'function': {
                 'name': envelope['tool'], 'arguments': json.dumps(envelope['arguments'], ensure_ascii=False)}}
             from json_repair import validate_tool_call
             validate_tool_call(call, tools)
         except (ValueError, TypeError, KeyError, RecursionError) as error:
-            raise AppError('tool_arguments', 'Восстановленный вызов не прошёл проверку; действие не выполнялось.', str(error))
+            problem = AppError('tool_arguments', 'Восстановленный вызов не прошёл проверку; действие не выполнялось.', str(error))
+            problem.partial_text = text
+            problem.generation_meta = meta
+            raise problem from error
         meta['structured_recovery'] = True
         return '', [call], meta
 
