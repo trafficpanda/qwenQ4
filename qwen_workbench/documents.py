@@ -4,6 +4,9 @@ import os
 import shutil
 import time
 import uuid
+import ast
+import hashlib
+import shlex
 from pathlib import Path
 
 from tools import artifact_path, workspace_path
@@ -35,13 +38,27 @@ async def write_document(engine, store, chat_id, run_id, args, messages, max_out
     try:
         path = workspace_path(args['path'])
     except Exception as error:
-        return {'error': str(error)}
+        if not Path(args['path']).expanduser().is_absolute() or getattr(error, 'code', '') != 'path_outside_workspace':
+            return {'error': str(error)}
+        # Keep the filesystem boundary: prepare inside Qwen, then let the
+        # existing authorized shell workflow publish a short transfer command.
+        target = str(Path(args['path']).expanduser().resolve())
+        key = hashlib.sha256(target.encode()).hexdigest()[:20]
+        path = workspace_path('qwen_workbench/data/staging/' + key + '/' + Path(target).name)
+    else:
+        target = None
+    prepared_path = str(path)
     instructions = args.get('instructions', '')
     if not isinstance(instructions, str) or not instructions.strip() or len(instructions) > 1000:
         return {'error': 'Use a short document description (1–1000 characters), not the document body.'}
     if path.exists() and not path.is_file():
         return {'error': 'Document path must identify a file.'}
     original = (path.stat().st_mtime_ns, path.stat().st_size) if path.exists() else None
+    if target and args.get('append'):
+        return {'error': 'For an external project prepare a complete replacement, not an append to the staging file.'}
+    code = path.suffix.lower() == '.py'
+    if code:
+        max_output = min(max(max_output, 2048), 8192)
     pdf = path.suffix.lower() == '.pdf'
     structured = path.suffix.lower() in ('.html', '.htm', '.pdf') and args.get('layout', 'report') != 'custom'
     if (pdf or structured) and args.get('append'):
@@ -120,12 +137,15 @@ async def write_document(engine, store, chat_id, run_id, args, messages, max_out
                         output.write(part)
                         output.flush()
                         total += len(part.encode('utf-8'))
-                        tail = (tail + part)[-1500:]
+                        tail = (tail + part)[-12000 if code else -1500:]
                     if time.monotonic() - last_notice > 1:
                         output.flush()
                         store.event(run_id, 'status', {'message': f'Создаю файл {path.name} · {total:,} байт'})
                         store.event(run_id, 'document_progress', {'name': path.name, 'bytes': total, 'url': url})
                         last_notice = time.monotonic()
+                count, _ = await engine.count(prompt)
+                if count + max_output + 256 > engine.state['context']:
+                    raise ValueError('File continuation does not fit configured context; draft preserved. Increase context.')
                 answer, calls, meta = await engine.generate(prompt, None, max_output, chunk, cancel, effort='off')
                 output.flush()
                 if calls:
@@ -152,8 +172,11 @@ async def write_document(engine, store, chat_id, run_id, args, messages, max_out
             draft = rendered
             url = '/api/artifacts/' + draft.name
             total = draft.stat().st_size
+        if path.suffix.lower() == '.py':
+            # Parse only: never import or execute generated code.
+            ast.parse(draft.read_text(encoding='utf-8'), filename=path.name)
         # Publish only a completed draft. Preserve files changed outside this task.
-        path = workspace_path(args['path'])
+        path = workspace_path(prepared_path)
         now = (path.stat().st_mtime_ns, path.stat().st_size) if path.exists() else None
         if now != original:
             return {'error': 'The destination changed during generation; existing file preserved.', 'artifact': url, 'partial': True}
@@ -170,7 +193,7 @@ async def write_document(engine, store, chat_id, run_id, args, messages, max_out
             temporary.unlink(missing_ok=True)
         store.event(run_id, 'artifact', {'url': url, 'name': path.name})
         extra = {'run_id': run_id, 'status': 'complete', 'file_result': True}
-        content = 'Файл готов: [Скачать результат](' + url + ')'
+        content = ('Файл подготовлен; перенос в проект ещё не выполнен: ' if target else 'Файл готов: ') + '[Скачать результат](' + url + ')'
         message_id = store.message(chat_id, 'assistant', content, extra)
         store.event(run_id, 'assistant_start', {'message_id': message_id, 'file_result': True})
         store.event(run_id, 'delta', {'message_id': message_id, 'text': content, 'file_result': True})
@@ -179,6 +202,8 @@ async def write_document(engine, store, chat_id, run_id, args, messages, max_out
                 'backup': '/api/artifacts/' + backup.name if backup else None,
                 'reference_context_truncated': source_truncated,
                 'full_reference_context': '/api/artifacts/' + source.name if source_truncated else None,
+                'requested_destination': target, 'publish_required': bool(target),
+                'publish_command': shlex.join(['python3', str(Path(__file__).with_name('publish_document.py')), str(path), target]) if target else None,
                 **report_details}
     except asyncio.CancelledError:
         return {'cancelled': True, 'partial': True, 'artifact': url, 'bytes': draft.stat().st_size,

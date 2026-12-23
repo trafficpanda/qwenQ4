@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import re
 import signal
+import shlex
+import ast
 import time
 import uuid
 from urllib.parse import urljoin
@@ -32,7 +34,7 @@ def tool_schema(name, description, properties, required):
 
 
 SCHEMAS = {
-    'write_document': tool_schema('write_document', 'Create a report/list/plan/code file using ONLY a path and short instructions, never the body. HTML/PDF reports use a finite section plan, checked content and responsive print-ready layout. Use layout=custom only for a specifically requested custom website/application/source layout. If interrupted, pass the returned resume checkpoint to continue completed sections without starting over. Prefer this over files.write or shell heredocs for long content.', {
+    'write_document': tool_schema('write_document', 'Create a report/list/plan/code file using ONLY a path and short instructions, never the body. Absolute destinations outside Qwen prepare a staged file and return publish_required plus a short publish_command; run it via shell only for an authorized destination and verify success. Python files are syntax-checked before saving. HTML/PDF reports use a finite plan and checked sections; use layout=custom only for a custom website. Pass a returned resume checkpoint to continue a report. Never embed large file bodies in shell or JSON.', {
         'path': {'type': 'string', 'maxLength': 500},
         'instructions': {'type': 'string', 'maxLength': 1000},
         'layout': {'type': 'string', 'enum': ['report', 'custom']},
@@ -77,6 +79,53 @@ def workspace_path(value='.'):
 def artifact_path(name):
     safe = Path(name).name.replace('\x00', '').encode('utf-8')[:160].decode('utf-8', errors='ignore') or 'artifact'
     return DATA / 'artifacts' / f'{uuid.uuid4().hex}-{safe}'
+
+
+def check_heredocs(command):
+    """Reject unfinished/large heredoc bodies before a shell can truncate files.
+
+    Shell syntax checks may accept EOF as a heredoc terminator with exit 0.
+    Inspect command lines, skipping quoted literals and the bodies themselves.
+    """
+    pending = []
+    body_size = 0
+    for line in command.splitlines():
+        if pending:
+            delimiter, tabs = pending[0]
+            if (line.lstrip('\t') if tabs else line) == delimiter:
+                pending.pop(0)
+            else:
+                body_size += len(line.encode('utf-8')) + 1
+            continue
+        try:
+            lexer = shlex.shlex(line, posix=False, punctuation_chars=True)
+            lexer.whitespace_split = True
+            tokens = list(lexer)
+        except ValueError:
+            continue  # Multiline quoted strings are parsed by the real shell.
+        arithmetic = 0
+        for i, token in enumerate(tokens):
+            if token == '((':
+                arithmetic += 1
+            elif token == '))':
+                arithmetic = max(0, arithmetic - 1)
+            elif token == '<<' and not arithmetic:
+                if i + 1 >= len(tokens):
+                    return 'Heredoc delimiter is missing; command was not executed.'
+                word = tokens[i + 1]
+                tabs = word.startswith('-')
+                if tabs:
+                    word = word[1:] if len(word) > 1 else (tokens[i+2] if i+2 < len(tokens) else '')
+                try:
+                    delimiter = shlex.split(word)[0]
+                except (ValueError, IndexError):
+                    return 'Invalid heredoc delimiter; command was not executed.'
+                pending.append((delimiter, tabs))
+    if pending:
+        return 'Unterminated heredoc; command was not executed. Prepare the file with write_document, then transfer it using the returned short publish_command.'
+    if body_size > 4096:
+        return 'Large heredoc rejected before execution. Use write_document to prepare the file; do not embed its body in a shell command.'
+    return None
 
 
 async def process(command, cwd=ROOT, timeout=180, cancel=None):
@@ -171,6 +220,9 @@ class ToolKit:
             if name == 'memory_search':
                 return self.store.search(chat_id, args['query'])
             if name == 'shell':
+                problem = check_heredocs(args['command'])
+                if problem:
+                    return {'error': problem, 'not_executed': True}
                 timeout = max(1, min(int(args.get('timeout', 180)), 900))
                 return await process(['/bin/zsh' if Path('/bin/zsh').exists() else '/bin/bash', '-lc', args['command']], workspace_path(args.get('cwd', '.')), timeout, cancel)
             if name == 'http_request':
@@ -244,6 +296,17 @@ class ToolKit:
         if action in ('write', 'append'):
             if profile not in ('developer', 'operator'):
                 return {'error': 'Запись файлов доступна только разработчику и оператору.'}
+            python_content = None
+            if path.suffix.lower() == '.py':
+                python_content = (path.read_text(encoding='utf-8') if action == 'append' and path.exists() else '') + args.get('content', '')
+                try:
+                    ast.parse(python_content, filename=path.name)
+                except SyntaxError as error:
+                    rejected = artifact_path(path.name + '.rejected.txt')
+                    rejected.write_text(python_content, encoding='utf-8')
+                    return {'error': 'Python syntax check failed: ' + str(error), 'original_preserved': True,
+                            'artifact': '/api/artifacts/' + rejected.name,
+                            'notice': 'Prepare the complete file with write_document; unfinished Python fragments are not published.'}
             run = self.store.one("SELECT id FROM runs WHERE chat_id=? AND status='running' ORDER BY created DESC LIMIT 1", (chat_id,))
             key = (run['id'] if run else uuid.uuid4().hex, str(path))
             if key in self.write_backups:
@@ -254,13 +317,13 @@ class ToolKit:
                     shutil.copyfile(path, backup)
                 self.write_backups[key] = backup
             path.parent.mkdir(parents=True, exist_ok=True)
-            if action == 'append':
+            if action == 'append' and python_content is None:
                 with path.open('a') as output:
                     output.write(args.get('content', ''))
             else:
                 temporary_write = path.with_name('.' + path.name + '.' + uuid.uuid4().hex + '.tmp')
                 try:
-                    temporary_write.write_text(args.get('content', ''))
+                    temporary_write.write_text(python_content if python_content is not None else args.get('content', ''), encoding='utf-8')
                     os.replace(temporary_write, path)
                 finally:
                     temporary_write.unlink(missing_ok=True)
