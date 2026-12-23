@@ -24,6 +24,12 @@ const post = (path, body = {}) => api(path, {method: 'POST', body: JSON.stringif
 function banner(message, error = false) { $('banner').textContent = message; $('banner').hidden = !message; $('banner').style.background = error ? '#3e2930' : '#273143'; }
 function busy(value) { $('send').hidden = false; $('stop').hidden = !value; $('run-status').hidden = !value; if (!value) $('run-elapsed').textContent = ''; }
 function status(text) { $('run-status-text').textContent = text; }
+function toolStatus(name) {
+  return ({files: 'Работаю с файлами…', shell: 'Выполняю команду…', browser: 'Работаю в браузере…',
+    http_request: 'Получаю данные…', write_document: 'Создаю документ…', project_memory: 'Проверяю сведения о проекте…',
+    memory_search: 'Проверяю историю…', enable_tools: 'Подготавливаю инструменты…', ssh: 'Работаю с сервером…',
+    computer: 'Выполняю действие на компьютере…'})[name] || 'Выполняю действие…';
+}
 function profileNote() {
   const value = $('profile').value;
   $('permission-note').textContent = value === 'assistant' ? 'Общение и рассуждения · чтение вложений' : 'Все инструменты · подключение по задаче';
@@ -84,7 +90,8 @@ function renderMessage(message) {
     entry = {wrapper, body, files, meta, content: '', extra: {}}; state.nodes.set(message.id, entry);
   }
   entry.content = message.content ?? entry.content; entry.extra = message.extra || entry.extra;
-  entry.wrapper.hidden = !!(entry.extra.recovery || (entry.extra.tool_calls?.length && !entry.content.trim()));
+  entry.wrapper.hidden = !!(entry.extra.recovery || entry.extra.process || entry.extra.tool_calls?.length);
+  if ((entry.extra.process || entry.extra.tool_calls?.length) && entry.content.trim()) addActivity('Ход работы', 'Сопровождение шага', entry.content, `process-${message.id}`);
   if (!entry.expanded && entry.content.length > 24000) {
     markdown(entry.body, entry.content.slice(0, 12000) + '\n\n… Большой ответ: полная версия доступна в файлах и результатах. …\n\n' + entry.content.slice(-4000));
   } else markdown(entry.body, entry.content);
@@ -339,7 +346,7 @@ async function pollRun() {
       if (event.type === 'document_progress') status(`Создаю файл ${data.name} · ${Number(data.bytes).toLocaleString('ru')} байт`);
       if (event.type === 'tool_start' && data.name === 'write_document') (state.documentCalls ||= new Set()).add(data.call_id);
       if (event.type === 'tool_result') state.documentCalls?.delete(data.call_id);
-      if (event.type === 'tool_start') { status(`Инструмент: ${data.name}…`); addActivity(`◌ ${data.name}`, 'Выполняется…', data.arguments, data.call_id); }
+      if (event.type === 'tool_start') { status(toolStatus(data.name)); addActivity(`◌ ${data.name}`, 'Выполняется…', data.arguments, data.call_id); }
       if (event.type === 'tool_result') toolResult(data.name, data.result, data.call_id);
       if (event.type === 'notice') { toast(data.message); addActivity('Ограничение', data.message, data.message); }
       if (event.type === 'error') showError(data, runId);

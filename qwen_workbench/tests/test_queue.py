@@ -222,6 +222,7 @@ async def test_script_generated_binary_can_be_exported_without_modifying_source(
 @pytest.mark.asyncio
 @pytest.mark.parametrize('repeated', [False, True])
 async def test_unlimited_task_reports_and_continues_beyond_twelve_steps(store, monkeypatch, repeated):
+    monkeypatch.setattr('agent.PROGRESS_INTERVAL_SECONDS', 0)
     class Working(Engine):
         reports = 0
         async def generate(self, messages, tools, max_tokens, chunk, cancel, effort='off'):
@@ -246,7 +247,7 @@ async def test_unlimited_task_reports_and_continues_beyond_twelve_steps(store, m
         await worker.tasks[run['id']]
         state = store.one('SELECT * FROM runs WHERE id=?', (run['id'],))
         assert state['status'] == 'complete', state
-        assert engine.calls == 31 and engine.reports >= 7
+        assert engine.calls == 31 and engine.reports == (1 if repeated else 30)
         rows = store.messages(chat['id'])
         assert len([r for r in rows if r['role'] == 'user']) == 1
         assert len([r for r in rows if r['extra'].get('progress_report')]) == engine.reports
@@ -259,8 +260,9 @@ async def test_unlimited_task_reports_and_continues_beyond_twelve_steps(store, m
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('cached,expected_step', [(0, 1), (23900, 4)])
+@pytest.mark.parametrize('cached,expected_step', [(0, 1), (23900, None)])
 async def test_progress_token_budget_excludes_cached_prompt_tokens(store, monkeypatch, cached, expected_step):
+    monkeypatch.setattr('agent.PROGRESS_TOKEN_SECONDS', 0)
     class Working(Engine):
         report_steps = []
         async def generate(self, messages, tools, max_tokens, chunk, cancel, effort='off'):
@@ -279,7 +281,7 @@ async def test_progress_token_budget_excludes_cached_prompt_tokens(store, monkey
     try:
         run = worker.start(chat['id'], request('Research file'))
         await worker.tasks[run['id']]
-        assert engine.report_steps[0] == expected_step
+        assert (engine.report_steps[0] if engine.report_steps else None) == expected_step
         assert store.one('SELECT status FROM runs WHERE id=?', (run['id'],))['status'] == 'complete'
     finally:
         await kit.close()
@@ -287,6 +289,7 @@ async def test_progress_token_budget_excludes_cached_prompt_tokens(store, monkey
 
 @pytest.mark.asyncio
 async def test_report_failure_preserves_partial_and_does_not_stop_task(store, monkeypatch):
+    monkeypatch.setattr('agent.PROGRESS_INTERVAL_SECONDS', 0)
     class Working(Engine):
         async def generate(self, messages, tools, max_tokens, chunk, cancel, effort='off'):
             if 'Write a concise progress update' in messages[0]['content']:
@@ -352,7 +355,7 @@ async def test_progress_time_budget_publishes_after_long_tool_call(store, monkey
             return '', [{'id':'c1','type':'function','function':{'name':'files','arguments':'{"action":"list"}'}}], {}
     engine = Working(); kit = ToolKit(store); worker = Agent(store, engine, kit); chat = store.create_chat()
     async def long_tool(*args):
-        now[0] = 121
+        now[0] = 181
         return {'entries':['done']}
     import time
     monkeypatch.setattr(agent_module, 'time', SimpleNamespace(monotonic=lambda:now[0],time=time.time))
@@ -390,3 +393,67 @@ async def test_report_request_keeps_tools_but_disables_execution(store):
         assert calls == []
     finally:
         await engine.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_quick_work_keeps_history_without_periodic_chat_reports(store, monkeypatch):
+    import agent as agent_module
+    import time
+    from types import SimpleNamespace
+    monkeypatch.setattr(agent_module, 'time', SimpleNamespace(monotonic=lambda: 0, time=time.time))
+    class Working(Engine):
+        async def generate(self, messages, tools, max_tokens, chunk, cancel, effort='off'):
+            assert 'Write a concise progress update' not in messages[0]['content']
+            for message in messages:
+                if message.get('tool_calls'):
+                    assert not message['content']
+            self.calls += 1
+            if self.calls > 8:
+                await chunk('Useful final result', {})
+                return 'Useful final result', [], {}
+            narration = f'ROUTINE_NARRATION_{self.calls}: reading the next file.'
+            await chunk(narration, {})
+            return narration, [{'id':f'c{self.calls}','type':'function','function':{'name':'files','arguments':'{"action":"list"}'}}], {'usage':{'prompt_tokens':24000}}
+    engine = Working(); kit = ToolKit(store); worker = Agent(store,engine,kit); chat=store.create_chat()
+    async def result(*args):
+        return {'entries':[engine.calls]}
+    monkeypatch.setattr(kit,'call',result)
+    try:
+        run=worker.start(chat['id'],request('Research file'))
+        await worker.tasks[run['id']]
+        assert store.one('SELECT status FROM runs WHERE id=?',(run['id'],))['status']=='complete'
+        rows=store.messages(chat['id'])
+        assert not any(r['extra'].get('progress_report') for r in rows)
+        assert len([r for r in rows if r['extra'].get('process')]) == 8
+        assert len([r for r in rows if r['role']=='tool']) == 8
+        assert all('ROUTINE_NARRATION_' in r['content'] for r in rows if r['extra'].get('process'))
+        from agent import history_messages
+        projected=history_messages(rows)
+        assert 'ROUTINE_NARRATION_' not in json.dumps(projected)
+        assert len([r for r in projected if r['role']=='tool'])==8
+        assert projected[-1]['content']=='Useful final result'
+    finally:
+        await kit.close()
+
+
+@pytest.mark.asyncio
+async def test_progress_update_uses_only_new_tool_evidence(store):
+    class Reporting(Engine):
+        async def generate(self,messages,tools,max_tokens,chunk,cancel,effort='off'):
+            assert 'NEW_RESULT' in messages[-1]['content']
+            assert 'OLD_RESULT' not in messages[-1]['content']
+            assert 'Already reported' in messages[0]['content']
+            assert max_tokens <= 384
+            return 'New useful finding',[],{}
+    kit=ToolKit(store);worker=Agent(store,Reporting(),kit);chat=store.create_chat()
+    store.message(chat['id'],'user','Analyze the files')
+    store.message(chat['id'],'tool','OLD_RESULT',{'name':'files'})
+    checkpoint=store.message(chat['id'],'assistant','Previous finding',{'progress_report':True})
+    store.message(chat['id'],'tool','NEW_RESULT',{'name':'files'})
+    try:
+        await worker.publish_progress(chat['id'],'new-evidence',asyncio.Event(),512,since_id=checkpoint)
+        rows=store.messages(chat['id'])
+        assert rows[-1]['content']=='New useful finding'
+        assert any(r['content']=='OLD_RESULT' for r in rows)
+    finally:
+        await kit.close()
